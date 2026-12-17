@@ -17,6 +17,13 @@ The app ships **no content and no source definitions**; catalogs come from user-
 - `ReaderKit/ReaderPersistence` — GRDB schema, migrations, stores
 - `App/` — SwiftUI app (design system, Home, Manga, Comics, Library, Stats, Extensions)
 
+## Docs
+- [`docs/EXTENSIONS.md`](docs/EXTENSIONS.md): extension types, permissions, containment, repository format
+- [`docs/reader-extension.d.ts`](docs/reader-extension.d.ts): the TypeScript contract for authors
+- [`docs/examples/example-source.ts`](docs/examples/example-source.ts): a complete source provider
+
 ## Status
-Phase 1 (models + persistence) and the full UI shell are in. Source runtime, reader, downloads: next phases.
-None of this has been compiled by the author yet: the first CI run is the first compile.
+Done: models and persistence, UI shell, reader (single / double / continuous, horizontal / vertical, LTR / RTL),
+reader settings with live panel preview, chapter list tools, extension types and permission approval, source
+sections. Next: JavaScriptCore runtime, one working example source, then downloads and repository install.
+Nothing here has been compiled by the author yet: the first CI run is the first compile.

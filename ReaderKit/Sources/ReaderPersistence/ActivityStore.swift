@@ -77,7 +77,8 @@ extension AppDatabase {
                 JOIN chapter c ON c.sourceId = p.sourceId AND c.url = p.chapterUrl
                 JOIN manga m ON m.sourceId = c.sourceId AND m.url = c.mangaUrl
                 JOIN source s ON s.id = m.sourceId
-                WHERE (? IS NULL OR s.kind = ?)
+                WHERE (? IS NULL OR s.section = ?)
+                  AND p.pageCount > 0          -- rows made by bulk "mark read" are not history
                 ORDER BY p.updatedAt DESC
                 LIMIT ?
                 """, arguments: [kind?.rawValue, kind?.rawValue, limit * 4])
@@ -122,7 +123,7 @@ extension AppDatabase {
                 try Row.fetchAll(db, sql: """
                     SELECT r.day, r.sourceId, r.mangaUrl, r.seconds, r.chaptersCompleted
                     FROM readingSession r JOIN source s ON s.id = r.sourceId
-                    WHERE (? IS NULL OR s.kind = ?)
+                    WHERE (? IS NULL OR s.section = ?)
                     """, arguments: [kind?.rawValue, kind?.rawValue]).map {
                     (day: $0["day"], source: $0["sourceId"], url: $0["mangaUrl"],
                      seconds: $0["seconds"], chapters: $0["chaptersCompleted"])
@@ -175,7 +176,7 @@ extension AppDatabase {
             try Row.fetchAll(db, sql: """
                 SELECT c.id, c.name, (
                     SELECT COUNT(*) FROM entryCategory e JOIN source s ON s.id = e.sourceId
-                    WHERE e.categoryId = c.id AND (? IS NULL OR s.kind = ?)
+                    WHERE e.categoryId = c.id AND (? IS NULL OR s.section = ?)
                 ) AS n
                 FROM category c ORDER BY c.position, c.id
                 """, arguments: [kind?.rawValue, kind?.rawValue]).map {

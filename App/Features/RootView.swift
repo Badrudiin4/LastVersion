@@ -26,6 +26,22 @@ struct RootView: View {
                 .presentationCornerRadius(44)
                 .presentationBackground(Theme.bgBase)
         }
+        .alert("Add repository?", isPresented: Binding(
+            get: { app.pendingRepoURL != nil },
+            set: { if !$0 { app.pendingRepoURL = nil } })) {
+            Button("Add") {
+                if let url = app.pendingRepoURL {
+                    Task {
+                        try? await app.db.addRepo(url: url.absoluteString, name: url.host ?? url.absoluteString)
+                        await refreshSourceCount()
+                    }
+                }
+                app.pendingRepoURL = nil
+            }
+            Button("Cancel", role: .cancel) { app.pendingRepoURL = nil }
+        } message: {
+            Text("\(app.pendingRepoURL?.absoluteString ?? "")\n\nExtensions from a repository run code inside this app. Only add repositories you trust. Nothing is installed or enabled automatically.")
+        }
         .task { await refreshSourceCount() }
         .onChange(of: app.showProfile) { _, open in
             if !open { Task { await refreshSourceCount() } }

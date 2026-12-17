@@ -90,28 +90,31 @@ struct ProfileSheet: View {
 }
 
 struct SettingsView: View {
-    @AppStorage("reader.mode.manga") private var mangaMode = ReaderMode.pagedRTL.rawValue
-    @AppStorage("reader.mode.comic") private var comicMode = ReaderMode.pagedLTR.rawValue
     @AppStorage("reader.prefetch") private var prefetch = 3
 
     var body: some View {
-        List {
-            Section("Default reading mode") {
-                Picker("Manga", selection: $mangaMode) {
-                    ForEach(ReaderMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+        ScrollView {
+            VStack(spacing: 16) {
+                NavigationLink { ReaderDefaultsView() } label: {
+                    ProfileRow(icon: "book.pages", title: "Reader",
+                               subtitle: "Reading mode, direction and on-screen panels")
                 }
-                Picker("Comics", selection: $comicMode) {
-                    ForEach(ReaderMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                .buttonStyle(.plain)
+
+                SettingsCard("Loading", footer: "Higher values use more data and memory.") {
+                    Stepper("Prefetch \(prefetch) pages ahead", value: $prefetch, in: 1...8)
+                        .font(.app(17))
+                }
+
+                SettingsCard("Extensions & privacy",
+                             footer: "Extensions are disabled until you approve what they can access. Reading history stays on this device.") {
+                    Text("Manage permissions from Profile → Extensions.").font(.app(15))
                 }
             }
-            Section {
-                Stepper("Prefetch \(prefetch) pages ahead", value: $prefetch, in: 1...8)
-            } footer: {
-                Text("Higher values use more data and memory.")
-            }
+            .padding(16).padding(.bottom, 40)
         }
-        .scrollContentBackground(.hidden)
         .background(AppBackground())
         .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -25,6 +25,7 @@ final class PersistenceTests: XCTestCase {
     }
 
     func testUpdateKeepsEnabledOnlyWhenDomainsUnchanged() async throws {
+        try await db.grantPermissions("ex", [.network])
         try await db.setSourceEnabled("ex", true)
         var v2 = manifest; v2.version = 2
         try await db.installSource(v2, packageSHA256: "bb")
@@ -173,5 +174,112 @@ final class ActivityTests: XCTestCase {
         XCTAssertEqual(inCat.count, 1)
         let wrongKind = try await db.libraryEntries(kind: .manga, categoryId: id)
         XCTAssertTrue(wrongKind.isEmpty)
+    }
+}
+
+final class ExtensionStoreTests: XCTestCase {
+    var db: AppDatabase!
+    let manifest = SourceManifest(id: "bat", name: "Example Comics", lang: "en", version: 1, kind: .manga,
+                                  domains: ["example.com"], permissions: [.network, .cookies])
+    let k = ItemKey(sourceId: "bat", url: "/m/1")
+
+    override func setUp() async throws {
+        db = try AppDatabase.inMemory()
+        try await db.installSource(manifest, packageSHA256: "aa")
+        try await db.upsertManga(Manga(key: k, title: "One"))
+        try await db.syncChapters(of: k, with: (1...3).map {
+            Chapter(key: ItemKey(sourceId: "bat", url: "/c/\($0)"), mangaUrl: "/m/1", name: "Ch \($0)", number: Double($0))
+        })
+        try await db.setInLibrary(k, true)
+    }
+
+    func testEnablingRequiresEveryRequestedPermission() async throws {
+        do { try await db.setSourceEnabled("bat", true); XCTFail("should throw") }
+        catch { XCTAssertEqual(error as? SourceStoreError, .permissionsNotGranted) }
+        try await db.grantPermissions("bat", [.network])        // cookies still missing
+        do { try await db.setSourceEnabled("bat", true); XCTFail("should throw") }
+        catch { XCTAssertEqual(error as? SourceStoreError, .permissionsNotGranted) }
+        try await db.grantPermissions("bat", [.network, .cookies, .credentials])   // extras ignored
+        try await db.setSourceEnabled("bat", true)
+        let s = try await db.installedSources()[0]
+        XCTAssertTrue(s.enabled)
+        XCTAssertEqual(s.grantedPermissions, [.network, .cookies])
+        XCTAssertTrue(s.policy.allowsNetwork(to: "example.com"))
+    }
+
+    func testChangedPermissionsOnUpdateDisableAndClearGrants() async throws {
+        try await db.grantPermissions("bat", [.network, .cookies])
+        try await db.setSourceEnabled("bat", true)
+        let widened = SourceManifest(id: "bat", name: "Example Comics", lang: "en", version: 2, kind: .manga,
+                                     domains: ["example.com"], permissions: [.network, .cookies, .credentials])
+        try await db.installSource(widened, packageSHA256: "bb")
+        let s = try await db.installedSources()[0]
+        XCTAssertFalse(s.enabled)
+        XCTAssertTrue(s.grantedPermissions.isEmpty)
+        XCTAssertTrue(s.needsPermissionReview)
+    }
+
+    func testInvalidManifestIsRejected() async {
+        let bad = SourceManifest(id: "bad", name: "Bad", lang: "en", version: 1, kind: .manga,
+                                 domains: ["localhost"])
+        do { try await db.installSource(bad, packageSHA256: "x"); XCTFail("should throw") }
+        catch { guard case SourceStoreError.invalidManifest = error else { return XCTFail("\(error)") } }
+    }
+
+    func testMovingASourceToAnotherSectionRegroupsItsLibrary() async throws {
+        var inManga = try await db.libraryEntries(kind: .manga)
+        XCTAssertEqual(inManga.count, 1)
+        try await db.setSourceSection("bat", .comic)
+        inManga = try await db.libraryEntries(kind: .manga)
+        let inComic = try await db.libraryEntries(kind: .comic)
+        XCTAssertTrue(inManga.isEmpty)
+        XCTAssertEqual(inComic.count, 1)
+        // an update from the repo must not undo the user's choice
+        var v2 = manifest; v2.version = 2
+        try await db.installSource(v2, packageSHA256: "cc")
+        let section = try await db.sourceSection("bat")
+        XCTAssertEqual(section, .comic)
+    }
+
+    func testBulkMarkReadUnreadAndHistoryExclusion() async throws {
+        let keys = (1...3).map { ItemKey(sourceId: "bat", url: "/c/\($0)") }
+        try await db.markChapters(keys, read: true)
+        var rows = try await db.chapterRows(of: k)
+        XCTAssertEqual(rows.filter(\.isRead).count, 3)
+        let history = try await db.readingHistory()
+        XCTAssertTrue(history.isEmpty, "bulk marks are not reading history")
+        let stats = try await db.readingStats()
+        XCTAssertEqual(stats.chaptersRead, 0)
+        try await db.markChapters([keys[0]], read: false)
+        rows = try await db.chapterRows(of: k)
+        XCTAssertEqual(rows.filter(\.isRead).count, 2)
+    }
+
+    func testBulkMarkReadKeepsExistingPagePosition() async throws {
+        let c1 = ItemKey(sourceId: "bat", url: "/c/1")
+        try await db.saveReadingProgress(chapter: c1, pageIndex: 4, pageCount: 10)
+        try await db.markChapters([c1], read: true)
+        let p = try await db.readingProgress(chapter: c1)
+        XCTAssertEqual(p?.pageIndex, 4)
+        XCTAssertEqual(p?.completed, true)
+    }
+
+    func testEnqueueDownloadsIsIdempotentAndVisibleInRows() async throws {
+        let c1 = ItemKey(sourceId: "bat", url: "/c/1")
+        try await db.enqueueDownloads([c1]); try await db.enqueueDownloads([c1])
+        let rows = try await db.chapterRows(of: k)
+        XCTAssertEqual(rows.first { $0.chapter.key == c1 }?.downloadState, .queued)
+        XCTAssertFalse(rows.contains { $0.isDownloaded })
+    }
+
+    func testReaderOverrideRoundTripAndClear() async throws {
+        var s = ReaderSettings.defaults(for: .manga).applying(.webtoon)
+        s.panels.showScrubber = false
+        try await db.setReaderOverride(s, for: k)
+        let loaded = try await db.readerOverride(for: k)
+        XCTAssertEqual(loaded, s)
+        try await db.setReaderOverride(nil, for: k)
+        let cleared = try await db.readerOverride(for: k)
+        XCTAssertNil(cleared)
     }
 }

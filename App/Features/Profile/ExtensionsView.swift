@@ -2,78 +2,170 @@ import SwiftUI
 import ReaderCore
 import ReaderPersistence
 
+private enum ExtensionsTab: Hashable { case installed, repositories }
+
 struct ExtensionsView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    @State private var section: SourceKind = .manga
+    @State private var tab: ExtensionsTab = .installed
     @State private var sources: [InstalledSource] = []
     @State private var repos: [RepoInfo] = []
-    @State private var pending: InstalledSource?
+    @State private var reviewing: InstalledSource?
     @State private var repoURL = ""
     @State private var repoError: String?
 
-    var body: some View {
-        List {
-            Section {
-                if sources.isEmpty {
-                    Text("No sources installed. Add a repository below to get started.")
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                ForEach(sources, id: \.manifest.id) { src in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(src.manifest.name).font(.app(17, .medium))
-                            Text("\(src.manifest.kind.displayName) · \(src.manifest.lang.uppercased()) · v\(src.manifest.version)")
-                                .font(.app(13)).foregroundStyle(Theme.textSecondary)
-                        }
-                        Spacer()
-                        Toggle("", isOn: Binding(
-                            get: { src.enabled },
-                            set: { on in
-                                if on { pending = src }            // never enabled without explicit approval
-                                else { Task { await setEnabled(src, false) } }
-                            })).labelsHidden()
-                    }
-                    .swipeActions {
-                        Button("Remove", role: .destructive) { Task { await remove(src) } }
-                    }
-                }
-            } header: { Text("Sources") }
+    private var inSection: [InstalledSource] { sources.filter { $0.section == section } }
 
-            Section {
-                ForEach(repos) { r in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(r.name).font(.app(16, .medium))
-                        Text(r.url).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                HStack(spacing: 14) {
+                    Button { dismiss() } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 20, weight: .semibold))
+                            .frame(width: 54, height: 54).background(Color.white.opacity(0.08), in: Circle())
                     }
-                    .swipeActions {
-                        Button("Remove", role: .destructive) {
-                            Task { try? await app.db.removeRepo(url: r.url); await reload() }
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    Text("Extensions").font(.app(26, .semibold))
+                    Spacer()
                 }
-                TextField("https://example.com/index.json", text: $repoURL)
-                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                Button("Add repository") { Task { await addRepo() } }
-                    .disabled(repoURL.trimmingCharacters(in: .whitespaces).isEmpty)
-                if let repoError { Text(repoError).font(.app(13)).foregroundStyle(.red) }
-            } header: { Text("Repositories") } footer: {
-                Text("Repositories are saved now; downloading and verifying source packages from them arrives in Phase 3. Only add repositories you trust.")
+                .padding(12).glassCard(corner: 38)
+
+                PillSelector(items: [PillItem(id: ExtensionsTab.installed, title: "Installed"),
+                                     PillItem(id: .repositories, title: "Repositories")],
+                             selection: $tab)
+
+                if tab == .installed {
+                    PillSelector(items: [PillItem(id: SourceKind.manga, title: "Manga", icon: "book.closed"),
+                                         PillItem(id: SourceKind.comic, title: "Comics", icon: "text.bubble")],
+                                 selection: $section)
+                    installed
+                } else {
+                    repositories
+                }
             }
+            .padding(16).padding(.bottom, 40)
         }
-        .scrollContentBackground(.hidden)
-        .background(AppBackground())
-        .navigationTitle("Extensions")
+        .appScreen()
         .task { await reload() }
-        .alert("Enable \(pending?.manifest.name ?? "source")?", isPresented: Binding(
-            get: { pending != nil }, set: { if !$0 { pending = nil } })) {
-            Button("Enable") {
-                if let p = pending { Task { await setEnabled(p, true) } }
-                pending = nil
-            }
-            Button("Cancel", role: .cancel) { pending = nil }
-        } message: {
-            Text("This source's code runs inside the app and may contact: \(pending?.manifest.domains.joined(separator: ", ") ?? "—"). Only enable sources you trust.")
+        .sheet(item: $reviewing) { src in
+            PermissionReviewSheet(source: src) { await reload() }
+                .presentationDetents([.large])
+                .presentationBackground(Theme.bgBase)
         }
     }
+
+    // MARK: Installed
+
+    @ViewBuilder private var installed: some View {
+        if inSection.isEmpty {
+            EmptyState(icon: "puzzlepiece.extension",
+                       title: "No \(section.displayName.lowercased()) sources",
+                       message: sources.isEmpty
+                           ? "Add a repository, then install a source. Nothing is installed or enabled automatically."
+                           : "Sources you move to \(section.displayName) appear here. Use the menu on a source to change its section.")
+        } else {
+            ForEach(inSection) { src in sourceCard(src) }
+        }
+    }
+
+    private func sourceCard(_ src: InstalledSource) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 14) {
+                Text(String(src.manifest.name.prefix(1)).uppercased())
+                    .font(.app(22, .semibold)).foregroundStyle(Theme.accent)
+                    .frame(width: 56, height: 56).background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(src.manifest.name).font(.app(19, .medium)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        badge(src.manifest.lang.uppercased())
+                        badge("v\(src.manifest.version)", tint: true)
+                        if src.needsPermissionReview { badge("Review needed", warning: true) }
+                    }
+                }
+                Spacer(minLength: 6)
+                Toggle("", isOn: Binding(
+                    get: { src.enabled },
+                    set: { on in
+                        if !on { Task { await setEnabled(src, false) } }
+                        else if src.needsPermissionReview { reviewing = src }
+                        else { Task { await setEnabled(src, true) } }
+                    })).labelsHidden().tint(Theme.accent)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) { ForEach(src.manifest.types, id: \.self) { badge($0.title) } }
+            }
+            HStack(spacing: 10) {
+                Menu {
+                    Picker("Library section", selection: Binding(
+                        get: { src.section }, set: { new in Task { await move(src, to: new) } })) {
+                        Text("Manga").tag(SourceKind.manga)
+                        Text("Comics").tag(SourceKind.comic)
+                    }
+                } label: {
+                    Label("Section: \(src.section.displayName)", systemImage: "square.grid.2x2")
+                        .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
+                        .background(Color.white.opacity(0.07), in: Capsule())
+                }
+                Button { reviewing = src } label: {
+                    Label("Permissions", systemImage: "lock.shield")
+                        .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
+                        .background(Color.white.opacity(0.07), in: Capsule())
+                }
+                Spacer(minLength: 0)
+                Menu {
+                    Button("Remove", systemImage: "trash", role: .destructive) { Task { await remove(src) } }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 38, height: 38).background(Color.white.opacity(0.07), in: Circle())
+                }
+            }
+            .foregroundStyle(.white)
+        }
+        .padding(18).glassCard(corner: 30)
+    }
+
+    private func badge(_ text: String, tint: Bool = false, warning: Bool = false) -> some View {
+        Text(text).font(.app(12, .medium))
+            .foregroundStyle(warning ? Color.orange : (tint ? Theme.accent : .white.opacity(0.8)))
+            .padding(.horizontal, 10).frame(height: 26)
+            .background((warning ? Color.orange : tint ? Theme.accent : Color.white).opacity(0.14), in: Capsule())
+    }
+
+    // MARK: Repositories
+
+    @ViewBuilder private var repositories: some View {
+        ForEach(repos) { r in
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(r.name).font(.app(17, .medium))
+                    Text(r.url).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                }
+                Spacer()
+                Button { Task { try? await app.db.removeRepo(url: r.url); await reload() } } label: {
+                    Image(systemName: "trash").foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .padding(18).glassCard(corner: 26)
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Add repository").font(.app(18, .medium)).foregroundStyle(Theme.accent)
+            TextField("https://example.com/index.json", text: $repoURL)
+                .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                .font(.app(16)).padding(.horizontal, 16).frame(height: 50)
+                .background(Color.white.opacity(0.06), in: Capsule())
+            if let repoError { Text(repoError).font(.app(13)).foregroundStyle(.red) }
+            Button { Task { await addRepo() } } label: {
+                Text("Add").font(.app(16, .semibold)).foregroundStyle(Theme.accentInk)
+                    .frame(maxWidth: .infinity, minHeight: 48).background(Theme.accent, in: Capsule())
+            }
+            .disabled(repoURL.trimmingCharacters(in: .whitespaces).isEmpty)
+            Text("Repositories are saved now; downloading and verifying packages from them arrives in Phase 3. You can also open a link like reader://add-repo?url=https://… (you will be asked to confirm). Only add repositories you trust.")
+                .font(.app(13)).foregroundStyle(Theme.textSecondary)
+        }
+        .padding(20).glassCard(corner: 30)
+    }
+
+    // MARK: Actions
 
     private func reload() async {
         sources = (try? await app.db.installedSources()) ?? []
@@ -82,12 +174,17 @@ struct ExtensionsView: View {
     }
 
     private func setEnabled(_ src: InstalledSource, _ on: Bool) async {
-        try? await app.db.setSourceEnabled(src.manifest.id, on)
+        try? await app.db.setSourceEnabled(src.id, on)
+        await reload()
+    }
+
+    private func move(_ src: InstalledSource, to new: SourceKind) async {
+        try? await app.db.setSourceSection(src.id, new)
         await reload()
     }
 
     private func remove(_ src: InstalledSource) async {
-        try? await app.db.removeSource(src.manifest.id)
+        try? await app.db.removeSource(src.id)
         await reload()
     }
 
@@ -100,5 +197,85 @@ struct ExtensionsView: View {
         try? await app.db.addRepo(url: text, name: url.host ?? text)
         repoURL = ""
         await reload()
+    }
+}
+
+struct PermissionReviewSheet: View {
+    @Environment(AppState.self) private var app
+    @Environment(\.dismiss) private var dismiss
+    let source: InstalledSource
+    let onChange: () async -> Void
+
+    private var m: SourceManifest { source.manifest }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(m.name).font(.app(26, .semibold))
+                    Text("v\(m.version)\(m.author.map { " · by \($0)" } ?? "")")
+                        .font(.app(15)).foregroundStyle(Theme.textSecondary)
+                }
+
+                SettingsCard("What it does") {
+                    ForEach(m.types, id: \.self) { t in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(t.title).font(.app(16, .medium))
+                            Text(t.summary).font(.app(14)).foregroundStyle(Theme.textSecondary)
+                        }
+                    }
+                }
+
+                SettingsCard("It is asking for") {
+                    if m.permissions.isEmpty { Text("No special permissions.").font(.app(15)).foregroundStyle(Theme.textSecondary) }
+                    ForEach(m.permissions, id: \.self) { p in
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: p.icon).frame(width: 28).foregroundStyle(p.isSensitive ? Color.orange : Theme.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(p.title).font(.app(16, .medium))
+                                    if source.grantedPermissions.contains(p) {
+                                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent)
+                                    }
+                                }
+                                Text(p.detail).font(.app(14)).foregroundStyle(Theme.textSecondary)
+                            }
+                        }
+                    }
+                }
+
+                if !m.domains.isEmpty {
+                    SettingsCard("Websites it can contact",
+                                 footer: "Requests to any other address are blocked, including redirects.") {
+                        ForEach(m.domains, id: \.self) { Text($0).font(.app(15, .medium)) }
+                    }
+                }
+
+                Text("This extension's code runs inside the app, isolated from your library and files except through the permissions above. Only continue if you trust where it came from.")
+                    .font(.app(13)).foregroundStyle(Theme.textSecondary)
+
+                if source.enabled && !source.needsPermissionReview {
+                    Button { Task { try? await app.db.revokePermissions(source.id); await onChange(); dismiss() } } label: {
+                        Text("Revoke and disable").font(.app(17, .semibold)).foregroundStyle(.red)
+                            .frame(maxWidth: .infinity, minHeight: 54).background(Color.red.opacity(0.14), in: Capsule())
+                    }
+                } else {
+                    Button { Task { await grant() } } label: {
+                        Text("Allow and enable").font(.app(17, .semibold)).foregroundStyle(Theme.accentInk)
+                            .frame(maxWidth: .infinity, minHeight: 54).background(Theme.accent, in: Capsule())
+                    }
+                }
+                Button("Cancel") { dismiss() }
+                    .font(.app(16, .medium)).foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity)
+            }
+            .padding(20).padding(.bottom, 30)
+        }
+    }
+
+    private func grant() async {
+        try? await app.db.grantPermissions(source.id, Set(m.permissions))
+        try? await app.db.setSourceEnabled(source.id, true)
+        await onChange()
+        dismiss()
     }
 }

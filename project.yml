@@ -33,6 +33,10 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.reader.app
+            CFBundleURLSchemes:
+              - reader
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.reader.app

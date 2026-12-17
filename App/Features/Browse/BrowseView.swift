@@ -13,7 +13,7 @@ final class BrowseViewModel {
         loading = true
         defer { loading = false }
         let sources = (try? await app.db.installedSources()) ?? []
-        hasSource = sources.contains { $0.enabled && $0.manifest.kind == kind }
+        hasSource = sources.contains { $0.enabled && $0.section == kind }
         guard hasSource else { catalog = Catalog(); return }
         do {
             catalog = try await app.gateway.catalog(kind: kind)

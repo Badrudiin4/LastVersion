@@ -18,6 +18,7 @@ protocol SourceGateway: Sendable {
     func catalog(kind: SourceKind) async throws -> Catalog
     func search(kind: SourceKind, query: String) async throws -> [Manga]
     func details(of key: ItemKey) async throws -> (manga: Manga, chapters: [Chapter])
+    func pages(of chapter: ItemKey) async throws -> [Page]
     func imageHeaders(for sourceId: SourceID) -> [String: String]
 }
 
@@ -26,6 +27,7 @@ struct UnavailableGateway: SourceGateway {
     func catalog(kind: SourceKind) async throws -> Catalog { throw error }
     func search(kind: SourceKind, query: String) async throws -> [Manga] { throw error }
     func details(of key: ItemKey) async throws -> (manga: Manga, chapters: [Chapter]) { throw error }
+    func pages(of chapter: ItemKey) async throws -> [Page] { throw error }
     func imageHeaders(for sourceId: SourceID) -> [String: String] { [:] }
 }
 

@@ -21,6 +21,7 @@ struct ReaderApp: App {
                 .environment(state)
                 .preferredColorScheme(.dark)
                 .tint(Theme.accent)
+                .onOpenURL { state.handle(url: $0) }
         }
     }
 }

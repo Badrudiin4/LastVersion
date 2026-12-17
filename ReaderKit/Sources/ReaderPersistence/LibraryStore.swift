@@ -174,7 +174,7 @@ extension AppDatabase {
             ) AS unread
             FROM manga m JOIN source s ON s.id = m.sourceId
             WHERE m.inLibrary = 1
-              AND (? IS NULL OR s.kind = ?)
+              AND (? IS NULL OR s.section = ?)
               AND (? IS NULL OR EXISTS (
                     SELECT 1 FROM entryCategory e
                     WHERE e.categoryId = ? AND e.sourceId = m.sourceId AND e.url = m.url))

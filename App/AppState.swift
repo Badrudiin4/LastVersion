@@ -41,6 +41,9 @@ final class AppState {
         didSet { UserDefaults.standard.set(incognito, forKey: "incognito") }
     }
     var installedSourceCount = 0
+    /// Set by a `reader://add-repo?url=https://...` link. Never acted on without the user's confirmation.
+    var pendingRepoURL: URL?
+    let readerSettings = ReaderSettingsStore()
 
     let db: AppDatabase
     let gateway: SourceGateway
@@ -58,5 +61,16 @@ func greeting() -> String {
     case 12..<17: return "Good afternoon"
     case 17..<22: return "Good evening"
     default: return "Burning the midnight oil?"
+    }
+}
+
+extension AppState {
+    /// Supported: reader://add-repo?url=<https URL>. Anything else is ignored.
+    func handle(url: URL) {
+        guard url.scheme == "reader", url.host == "add-repo",
+              let raw = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.first(where: { $0.name == "url" })?.value,
+              let repo = URL(string: raw), repo.scheme == "https", repo.host != nil else { return }
+        pendingRepoURL = repo
     }
 }

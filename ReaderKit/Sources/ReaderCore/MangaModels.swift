@@ -51,19 +51,3 @@ public struct Page: Hashable, Codable, Sendable {
         self.index = index; self.imageURL = imageURL; self.headers = headers
     }
 }
-
-public enum ReaderMode: String, Codable, Sendable, CaseIterable {
-    case pagedRTL, pagedLTR, webtoon
-
-    public var title: String {
-        switch self {
-        case .pagedRTL: return "Right to left"
-        case .pagedLTR: return "Left to right"
-        case .webtoon: return "Vertical (webtoon)"
-        }
-    }
-
-    public static func defaultMode(for kind: SourceKind) -> ReaderMode {
-        kind == .manga ? .pagedRTL : .pagedLTR
-    }
-}

@@ -121,6 +121,27 @@ extension AppDatabase {
             """)
         }
 
+        m.registerMigration("v2_sections_permissions_reader") { db in
+            try db.execute(sql: """
+            -- Library section is independent of the manifest's default kind, so users can regroup sources.
+            ALTER TABLE source ADD COLUMN section TEXT NOT NULL DEFAULT 'manga';
+            UPDATE source SET section = kind;
+            -- Mirrors of the manifest's permission list and the user's approvals (JSON [String]).
+            ALTER TABLE source ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE source ADD COLUMN grantedPermissions TEXT NOT NULL DEFAULT '[]';
+
+            -- Per-series reader settings override (JSON of ReaderSettings).
+            CREATE TABLE readerPreference (
+                sourceId TEXT NOT NULL,
+                mangaUrl TEXT NOT NULL,
+                json TEXT NOT NULL,
+                updatedAt DATETIME NOT NULL,
+                PRIMARY KEY (sourceId, mangaUrl),
+                FOREIGN KEY (sourceId, mangaUrl) REFERENCES manga(sourceId, url) ON DELETE CASCADE
+            );
+            """)
+        }
+
         // Future schema changes: m.registerMigration("v2_...") { db in ... }
         return m
     }
