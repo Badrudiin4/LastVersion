@@ -1,0 +1,117 @@
+import SwiftUI
+import ReaderCore
+import ReaderPersistence
+
+struct ProfileRow<Trailing: View>: View {
+    let icon: String
+    let title: String
+    let subtitle: String
+    let trailing: Trailing
+
+    init(icon: String, title: String, subtitle: String, @ViewBuilder trailing: () -> Trailing) {
+        self.icon = icon; self.title = title; self.subtitle = subtitle; self.trailing = trailing()
+    }
+
+    var body: some View {
+        HStack(spacing: 18) {
+            Image(systemName: icon).font(.system(size: 22)).foregroundStyle(Theme.accent)
+                .frame(width: 64, height: 64).background(Color.white.opacity(0.07), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.app(20, .medium))
+                Text(subtitle).font(.app(15)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            trailing
+        }
+        .padding(18).frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(corner: 30)
+    }
+}
+
+extension ProfileRow where Trailing == Image {
+    init(icon: String, title: String, subtitle: String) {
+        self.init(icon: icon, title: title, subtitle: subtitle) { Image(systemName: "chevron.right") }
+    }
+}
+
+struct ProfileSheet: View {
+    @Environment(AppState.self) private var app
+
+    var body: some View {
+        @Bindable var app = app
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    HStack(spacing: 16) {
+                        Image(systemName: "person").font(.system(size: 26)).foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 70, height: 70).background(Color.white.opacity(0.07), in: Circle())
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("This device").font(.app(26, .semibold))
+                            Text("Everything stays local").font(.app(15)).foregroundStyle(Theme.accent)
+                        }
+                        Spacer()
+                    }
+                    .padding(.bottom, 8)
+
+                    NavigationLink { ExtensionsView() } label: {
+                        ProfileRow(icon: "puzzlepiece.extension.fill", title: "Extensions",
+                                   subtitle: "Manage sources & repositories") {
+                            if app.installedSourceCount > 0 {
+                                Text("\(app.installedSourceCount) installed").font(.app(14, .medium))
+                                    .foregroundStyle(Theme.accentInk).padding(.horizontal, 14).frame(height: 36)
+                                    .background(Theme.accent, in: Capsule())
+                            } else { Image(systemName: "chevron.right") }
+                        }
+                    }.buttonStyle(.plain)
+
+                    ProfileRow(icon: "arrow.down.circle", title: "Downloads",
+                               subtitle: "Offline chapters — coming in Phase 3") { EmptyView() }
+                        .opacity(0.55)
+
+                    ProfileRow(icon: "doc.zipper", title: "Local Files",
+                               subtitle: "Read CBZ/PDF from storage — coming in Phase 3") { EmptyView() }
+                        .opacity(0.55)
+
+                    ProfileRow(icon: "eye", title: "Incognito Mode",
+                               subtitle: "Pause history, progress and stats") {
+                        Toggle("", isOn: $app.incognito).labelsHidden()
+                    }
+
+                    NavigationLink { SettingsView() } label: {
+                        ProfileRow(icon: "gearshape", title: "Settings", subtitle: "Reader, appearance & network")
+                    }.buttonStyle(.plain)
+                }
+                .padding(20)
+            }
+            .background(Theme.bgBase)
+            .toolbar(.hidden, for: .navigationBar)
+        }
+    }
+}
+
+struct SettingsView: View {
+    @AppStorage("reader.mode.manga") private var mangaMode = ReaderMode.pagedRTL.rawValue
+    @AppStorage("reader.mode.comic") private var comicMode = ReaderMode.pagedLTR.rawValue
+    @AppStorage("reader.prefetch") private var prefetch = 3
+
+    var body: some View {
+        List {
+            Section("Default reading mode") {
+                Picker("Manga", selection: $mangaMode) {
+                    ForEach(ReaderMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }
+                Picker("Comics", selection: $comicMode) {
+                    ForEach(ReaderMode.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) }
+                }
+            }
+            Section {
+                Stepper("Prefetch \(prefetch) pages ahead", value: $prefetch, in: 1...8)
+            } footer: {
+                Text("Higher values use more data and memory.")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(AppBackground())
+        .navigationTitle("Settings")
+    }
+}
