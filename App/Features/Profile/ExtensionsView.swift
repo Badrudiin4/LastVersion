@@ -1,8 +1,9 @@
 import SwiftUI
 import ReaderCore
 import ReaderPersistence
+import ReaderRuntime
 
-private enum ExtensionsTab: Hashable { case installed, repositories }
+private enum ExtensionsTab: Hashable { case installed, available, repositories }
 
 struct ExtensionsView: View {
     @Environment(AppState.self) private var app
@@ -14,6 +15,11 @@ struct ExtensionsView: View {
     @State private var reviewing: InstalledSource?
     @State private var repoURL = ""
     @State private var repoError: String?
+    @State private var listings: [RepoListing] = []
+    @State private var loadingAvailable = false
+    @State private var installing: Set<String> = []
+    @State private var installError: [String: String] = [:]
+    @State private var query = ""
 
     private var inSection: [InstalledSource] { sources.filter { $0.section == section } }
 
@@ -32,15 +38,19 @@ struct ExtensionsView: View {
                 .padding(12).glassCard(corner: 38)
 
                 PillSelector(items: [PillItem(id: ExtensionsTab.installed, title: "Installed"),
-                                     PillItem(id: .repositories, title: "Repositories")],
+                                     PillItem(id: .available, title: "Available"),
+                                     PillItem(id: .repositories, title: "Repos")],
                              selection: $tab)
 
-                if tab == .installed {
+                switch tab {
+                case .installed:
                     PillSelector(items: [PillItem(id: SourceKind.manga, title: "Manga", icon: "book.closed"),
                                          PillItem(id: SourceKind.comic, title: "Comics", icon: "text.bubble")],
                                  selection: $section)
                     installed
-                } else {
+                case .available:
+                    available
+                case .repositories:
                     repositories
                 }
             }
@@ -48,8 +58,9 @@ struct ExtensionsView: View {
         }
         .appScreen()
         .task { await reload() }
+        .task(id: tab) { if tab == .available { await loadAvailable() } }
         .sheet(item: $reviewing) { src in
-            PermissionReviewSheet(source: src) { await reload() }
+            PermissionReviewSheet(source: src) { await afterChange() }
                 .presentationDetents([.large])
                 .presentationBackground(Theme.bgBase)
         }
@@ -131,6 +142,76 @@ struct ExtensionsView: View {
             .background((warning ? Color.orange : tint ? Theme.accent : Color.white).opacity(0.14), in: Capsule())
     }
 
+    // MARK: Available
+
+    private var availableItems: [(entry: IndexEntry, repo: RepoInfo, key: String?)] {
+        var out: [(IndexEntry, RepoInfo, String?)] = []
+        for l in listings {
+            guard let index = l.index else { continue }
+            for e in index.extensions { out.append((e, l.repo, index.signingKey)) }
+        }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        return out.filter { q.isEmpty || $0.0.name.localizedCaseInsensitiveContains(q) || $0.0.id.localizedCaseInsensitiveContains(q) }
+            .map { (entry: $0.0, repo: $0.1, key: $0.2) }
+    }
+
+    @ViewBuilder private var available: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.accent)
+            TextField("Search extensions", text: $query).autocorrectionDisabled()
+            if loadingAvailable { ProgressView().tint(Theme.accent) }
+            else { Button { Task { await loadAvailable() } } label: { Image(systemName: "arrow.clockwise") } }
+        }
+        .font(.app(17)).padding(.horizontal, 20).frame(height: 54).glassCard(corner: 27)
+
+        ForEach(listings.filter { $0.error != nil }) { l in
+            Text("\(l.repo.name): \(l.error ?? "")").font(.app(13)).foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if repos.isEmpty {
+            EmptyState(icon: "tray", title: "No repositories", message: "Add a repository on the Repos tab first.",
+                       actionTitle: "Add a repository") { tab = .repositories }
+        } else if availableItems.isEmpty && !loadingAvailable {
+            EmptyState(icon: "puzzlepiece.extension", title: "Nothing available",
+                       message: "Your repositories don't list any extensions yet.")
+        }
+        ForEach(availableItems, id: \.entry.id) { item in availableCard(item.entry, item.repo, item.key) }
+    }
+
+    private func availableCard(_ e: IndexEntry, _ repo: RepoInfo, _ key: String?) -> some View {
+        let installedVersion = sources.first { $0.id == e.id }?.manifest.version
+        let busy = installing.contains(e.id)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                Text(String(e.name.prefix(1)).uppercased()).font(.app(22, .semibold)).foregroundStyle(Theme.accent)
+                    .frame(width: 56, height: 56).background(Color.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(e.name).font(.app(19, .medium)).lineLimit(1)
+                    HStack(spacing: 6) {
+                        badge(e.lang.uppercased()); badge("v\(e.version)", tint: true); badge(e.kind.displayName)
+                        badge(key == nil ? "Unsigned" : "Signed", warning: key == nil)
+                    }
+                }
+                Spacer(minLength: 6)
+                Button { Task { await install(e, repo, key) } } label: {
+                    Group {
+                        if busy { ProgressView().tint(Theme.accentInk) }
+                        else if let v = installedVersion, v >= e.version { Image(systemName: "checkmark") }
+                        else { Image(systemName: installedVersion == nil ? "arrow.down" : "arrow.triangle.2.circlepath") }
+                    }
+                    .font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.accentInk)
+                    .frame(width: 54, height: 54).background(Theme.accent.opacity(installedVersion.map { $0 >= e.version } ?? false ? 0.4 : 1), in: Circle())
+                }
+                .disabled(busy || (installedVersion.map { $0 >= e.version } ?? false))
+            }
+            if let domains = e.domains, !domains.isEmpty {
+                Text("Contacts: " + domains.joined(separator: ", ")).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(2)
+            }
+            if let err = installError[e.id] { Text(err).font(.app(13)).foregroundStyle(.red) }
+        }
+        .padding(18).glassCard(corner: 30)
+    }
+
     // MARK: Repositories
 
     @ViewBuilder private var repositories: some View {
@@ -139,6 +220,9 @@ struct ExtensionsView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(r.name).font(.app(17, .medium))
                     Text(r.url).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    if let fp = r.keyFingerprint {
+                        Text("Signing key \(fp.prefix(16))…").font(.app(11)).foregroundStyle(Theme.accent)
+                    }
                 }
                 Spacer()
                 Button { Task { try? await app.db.removeRepo(url: r.url); await reload() } } label: {
@@ -159,7 +243,7 @@ struct ExtensionsView: View {
                     .frame(maxWidth: .infinity, minHeight: 48).background(Theme.accent, in: Capsule())
             }
             .disabled(repoURL.trimmingCharacters(in: .whitespaces).isEmpty)
-            Text("Repositories are saved now; downloading and verifying packages from them arrives in Phase 3. You can also open a link like reader://add-repo?url=https://… (you will be asked to confirm). Only add repositories you trust.")
+            Text("Extensions you install are verified against the repository's checksum (and signature, if it signs) and start disabled. You can also open a link like reader://add-repo?url=https://… (you will be asked to confirm). Only add repositories you trust.")
                 .font(.app(13)).foregroundStyle(Theme.textSecondary)
         }
         .padding(20).glassCard(corner: 30)
@@ -173,9 +257,36 @@ struct ExtensionsView: View {
         app.installedSourceCount = sources.count
     }
 
+    /// After anything that changes which sources may run: reload, re-prepare the runtime, retry blocked images.
+    private func afterChange() async {
+        await reload()
+        await app.runtime.prepare()
+        app.runtimeEpoch += 1
+    }
+
+    private func loadAvailable() async {
+        loadingAvailable = true
+        defer { loadingAvailable = false }
+        await reload()
+        listings = await app.repos.listings()
+        repos = (try? await app.db.repos()) ?? repos      // picks up names and pinned keys
+    }
+
+    private func install(_ e: IndexEntry, _ repo: RepoInfo, _ key: String?) async {
+        installing.insert(e.id); installError[e.id] = nil
+        defer { installing.remove(e.id) }
+        do {
+            try await app.repos.install(e, from: repo, signingKey: key)
+            await app.runtime.evict(e.id)
+            await afterChange()
+        } catch {
+            installError[e.id] = error.localizedDescription
+        }
+    }
+
     private func setEnabled(_ src: InstalledSource, _ on: Bool) async {
         try? await app.db.setSourceEnabled(src.id, on)
-        await reload()
+        await afterChange()
     }
 
     private func move(_ src: InstalledSource, to new: SourceKind) async {
@@ -184,8 +295,10 @@ struct ExtensionsView: View {
     }
 
     private func remove(_ src: InstalledSource) async {
-        try? await app.db.removeSource(src.id)
-        await reload()
+        await app.downloads.deleteFiles(sourceId: src.id)
+        await app.runtime.evict(src.id)
+        try? await app.repos.uninstall(src.id)
+        await afterChange()
     }
 
     private func addRepo() async {

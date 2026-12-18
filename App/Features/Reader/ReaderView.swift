@@ -276,10 +276,10 @@ struct ReaderView: View {
         let start = model.lastPage + 1
         let end = min(model.pages.count, start + max(prefetch, 0))
         guard start < end else { return }
-        let headers = app.gateway.imageHeaders(for: model.manga.key.sourceId)
         for page in model.pages[start..<end] {
-            let merged = headers.merging(page.headers) { _, new in new }
-            Task { _ = await ImageLoader.shared.image(for: page.imageURL, headers: merged) }
+            guard let request = app.gateway.imageRequest(url: page.imageURL, sourceId: model.manga.key.sourceId,
+                                                         headers: page.headers) else { continue }
+            Task { _ = await ImageLoader.shared.image(for: request) }
         }
     }
 }
@@ -365,14 +365,11 @@ struct ReaderPageImage: View {
         }
         .frame(maxWidth: fill ? .infinity : nil, maxHeight: fill ? .infinity : nil)
         .frame(minHeight: (!fill && image == nil) ? 420 : nil)
-        .task(id: "\(page.imageURL.absoluteString)#\(attempt)") {
-            let base = app.gateway.imageHeaders(for: sourceId)
-            let headers = base.merging(page.headers) { _, new in new }
-            if let loaded = await ImageLoader.shared.image(for: page.imageURL, headers: headers) {
-                image = loaded
-            } else {
-                failed = true
+        .task(id: "\(page.imageURL.absoluteString)#\(attempt)#\(app.runtimeEpoch)") {
+            guard let request = app.gateway.imageRequest(url: page.imageURL, sourceId: sourceId, headers: page.headers) else {
+                failed = true; return
             }
+            if let loaded = await ImageLoader.shared.image(for: request) { image = loaded } else { failed = true }
         }
     }
 }

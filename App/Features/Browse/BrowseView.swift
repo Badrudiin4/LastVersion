@@ -63,6 +63,9 @@ struct BrowseView: View {
         } else if model.loading && model.catalog.featured.isEmpty && model.catalog.sections.isEmpty {
             ProgressView().tint(Theme.accent).padding(.top, 60)
         } else {
+            ForEach(model.catalog.warnings, id: \.self) { w in
+                Text(w).font(.app(13)).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+            }
             if !model.catalog.featured.isEmpty { HeroCarousel(items: model.catalog.featured) }
             ForEach(model.catalog.sections) { section in
                 VStack(spacing: 14) {

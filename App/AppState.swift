@@ -2,6 +2,7 @@ import SwiftUI
 import Observation
 import ReaderCore
 import ReaderPersistence
+import ReaderRuntime
 
 enum AppTab: String, CaseIterable, Identifiable {
     case home, manga, comics, library, stats
@@ -45,12 +46,21 @@ final class AppState {
     var pendingRepoURL: URL?
     let readerSettings = ReaderSettingsStore()
 
+    /// Bumped whenever sources are (re)loaded so images that were blocked earlier get another chance.
+    var runtimeEpoch = 0
+
     let db: AppDatabase
+    let runtime: SourceRuntime
+    let repos: RepoService
+    let downloads: DownloadManager
     let gateway: SourceGateway
 
-    init(db: AppDatabase, gateway: SourceGateway) {
+    init(db: AppDatabase, runtime: SourceRuntime, repos: RepoService, downloads: DownloadManager) {
         self.db = db
-        self.gateway = gateway
+        self.runtime = runtime
+        self.repos = repos
+        self.downloads = downloads
+        self.gateway = RuntimeGateway(runtime: runtime, downloads: downloads)
         self.incognito = UserDefaults.standard.bool(forKey: "incognito")
     }
 }

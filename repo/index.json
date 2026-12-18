@@ -1,0 +1,25 @@
+{
+  "name": "Reader example repository",
+  "extensions": [
+    {
+      "id": "org.archive.comics",
+      "name": "Internet Archive Comics",
+      "lang": "en",
+      "version": 1,
+      "kind": "comic",
+      "types": [
+        "sourceProvider"
+      ],
+      "permissions": [
+        "network"
+      ],
+      "domains": [
+        "archive.org",
+        "*.archive.org"
+      ],
+      "author": "Reader",
+      "package": "packages/org.archive.comics-1.json",
+      "sha256": "d6741d79dab4f3ce2adff189a8dd176d7689de57641e06869ec0fb620a25f202"
+    }
+  ]
+}

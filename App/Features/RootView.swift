@@ -42,7 +42,12 @@ struct RootView: View {
         } message: {
             Text("\(app.pendingRepoURL?.absoluteString ?? "")\n\nExtensions from a repository run code inside this app. Only add repositories you trust. Nothing is installed or enabled automatically.")
         }
-        .task { await refreshSourceCount() }
+        .task {
+            await refreshSourceCount()
+            await app.runtime.prepare()
+            app.runtimeEpoch += 1
+            await app.downloads.start()
+        }
         .onChange(of: app.showProfile) { _, open in
             if !open { Task { await refreshSourceCount() } }
         }

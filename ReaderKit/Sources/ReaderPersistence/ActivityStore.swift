@@ -44,6 +44,8 @@ public struct RepoInfo: Identifiable, Hashable, Sendable {
     public var id: String { url }
     public var url: String
     public var name: String
+    /// SHA-256 of the repository's Ed25519 signing key, pinned the first time a signed package is installed.
+    public var keyFingerprint: String? = nil
 }
 
 // MARK: - Stats
@@ -219,8 +221,8 @@ extension AppDatabase {
 
     public func repos() async throws -> [RepoInfo] {
         try await reader.read { db in
-            try Row.fetchAll(db, sql: "SELECT url, name FROM repo ORDER BY addedAt").map {
-                RepoInfo(url: $0["url"], name: $0["name"])
+            try Row.fetchAll(db, sql: "SELECT url, name, trustedKeyFingerprint FROM repo ORDER BY addedAt").map {
+                RepoInfo(url: $0["url"], name: $0["name"], keyFingerprint: $0["trustedKeyFingerprint"])
             }
         }
     }

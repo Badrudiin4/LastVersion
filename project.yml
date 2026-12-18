@@ -18,6 +18,8 @@ targets:
         product: ReaderCore
       - package: ReaderKit
         product: ReaderPersistence
+      - package: ReaderKit
+        product: ReaderRuntime
     info:
       path: App/Info.plist
       properties:

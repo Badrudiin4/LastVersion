@@ -64,13 +64,9 @@ struct ProfileSheet: View {
                         }
                     }.buttonStyle(.plain)
 
-                    ProfileRow(icon: "arrow.down.circle", title: "Downloads",
-                               subtitle: "Offline chapters — coming in Phase 3") { EmptyView() }
-                        .opacity(0.55)
-
-                    ProfileRow(icon: "doc.zipper", title: "Local Files",
-                               subtitle: "Read CBZ/PDF from storage — coming in Phase 3") { EmptyView() }
-                        .opacity(0.55)
+                    NavigationLink { DownloadsView() } label: {
+                        ProfileRow(icon: "arrow.down.circle", title: "Downloads", subtitle: "Chapters saved for offline reading")
+                    }.buttonStyle(.plain)
 
                     ProfileRow(icon: "eye", title: "Incognito Mode",
                                subtitle: "Pause history, progress and stats") {

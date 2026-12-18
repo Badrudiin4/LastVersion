@@ -52,6 +52,10 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { if selecting { selectionBar } }
         .task { await load() }
+        .task {
+            // keep the list's download icons live while chapters download
+            do { for try await _ in app.db.observeDownloads() { await reloadRows() } } catch {}
+        }
         .fullScreenCover(item: $route, onDismiss: { Task { await reloadRows() } }) { r in
             ReaderView(manga: manga ?? seed ?? Manga(key: key, title: ""), chapters: r.chapters,
                        startIndex: r.index, kind: section, settings: r.settings)
@@ -268,9 +272,9 @@ struct DetailView: View {
     }
 
     private func download(_ keys: [ItemKey]) async {
-        try? await app.db.enqueueDownloads(keys)
+        await app.downloads.enqueue(keys)
         selection = []
-        message = "Queued \(keys.count) chapter\(keys.count == 1 ? "" : "s"). Downloading starts once the download manager ships in Phase 3."
+        message = "Downloading \(keys.count) chapter\(keys.count == 1 ? "" : "s"). Progress is under Profile → Downloads."
         await reloadRows()
     }
 

@@ -1,0 +1,13 @@
+{
+  "id": "org.archive.comics",
+  "name": "Internet Archive Comics",
+  "lang": "en",
+  "version": 1,
+  "kind": "comic",
+  "types": ["sourceProvider"],
+  "permissions": ["network"],
+  "domains": ["archive.org", "*.archive.org"],
+  "capabilities": ["latest"],
+  "author": "Reader",
+  "homepage": "https://archive.org"
+}
