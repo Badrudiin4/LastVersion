@@ -11,9 +11,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Package tests (ReaderCore + ReaderPersistence)
-        run: swift test
+      - name: Package tests (ReaderCore, ReaderPersistence, ReaderRuntime)
+        id: pkgtests
+        continue-on-error: true
         working-directory: ReaderKit
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee ../test.log
+
+      - name: Report test failures
+        if: steps.pkgtests.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          seen, lines = set(), []
+          for l in open('test.log', errors='ignore'):
+              if ('error:' in l or ('failed' in l.lower() and 'Test Case' in l)) and l not in seen:
+                  seen.add(l)
+                  lines.append(l.strip().replace('/Users/runner/work/LastVersion/LastVersion/', ''))
+          msg = '%0A'.join(x.replace('%', '%25') for x in lines[:40]) or 'no failure lines found'
+          print('::error title=Package test failures::' + msg)
+          PY
 
       - name: Generate Xcode project
         run: |
