@@ -105,7 +105,7 @@ struct ReaderView: View {
             let s = model.settings
             let axis: Axis = s.axis == .horizontal ? .horizontal : .vertical
             let paged = s.layout != .continuous
-            ScrollView(axis, showsIndicators: false) {
+            ScrollView(axis == .horizontal ? Axis.Set.horizontal : Axis.Set.vertical, showsIndicators: false) {
                 AxisStack(axis: axis, spacing: (!paged && s.pageGap) ? 8 : 0) {
                     ForEach(Array(model.spreads.enumerated()), id: \.offset) { index, spread in
                         SpreadView(pages: spread.map { model.pages[$0] }, sourceId: model.manga.key.sourceId,
