@@ -22,9 +22,23 @@ jobs:
 
       - name: Build (unsigned)
         run: |
+          set -o pipefail
           xcodebuild -project Reader.xcodeproj -scheme Reader -configuration Release \
             -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee build.log
+
+      - name: Report compile errors
+        if: failure()
+        run: |
+          python3 - <<'PY'
+          seen, lines = set(), []
+          for l in open('build.log', errors='ignore'):
+              if 'error:' in l and l not in seen:
+                  seen.add(l)
+                  lines.append(l.strip().replace('/Users/runner/work/LastVersion/LastVersion/', ''))
+          msg = '%0A'.join(x.replace('%', '%25') for x in lines[:40]) or 'no error lines found'
+          print('::error title=Swift compile errors::' + msg)
+          PY
 
       - name: Package IPA
         run: |
