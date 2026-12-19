@@ -372,3 +372,126 @@ final class MangayomiTests: XCTestCase {
         XCTAssertTrue(none.isEmpty)
     }
 }
+
+final class DownloadTests: XCTestCase {
+    private func makeManager(_ env: Env) -> DownloadManager {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("dl-\(UUID().uuidString)")
+        let loader: DownloadManager.PageLoader = { request in
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try Data("IMAGE:\(request.url!.lastPathComponent)".utf8).write(to: tmp)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "image/jpeg"])!
+            return (tmp, response)
+        }
+        return DownloadManager(db: env.db, runtime: env.runtime, root: root, loader: loader)
+    }
+
+    /// A source with one series and two chapters, set up through the real install path.
+    private func setup() async throws -> (Env, DownloadManager, ItemKey, ItemKey, ItemKey) {
+        let env = try Env()
+        env.http.route("https://example.com/s/1", text: """
+            <h1>First</h1><ul class="chapters"><li><a href="/ch/2">Chapter 2</a></li><li><a href="/ch/1">Chapter 1</a></li></ul>
+            """)
+        for n in ["1", "2"] {
+            env.http.route("https://example.com/ch/\(n)", text: """
+                <img class="page" data-src="/p/\(n)a.jpg"><img class="page" data-src="/p/\(n)b.jpg"><img class="page" data-src="/p/\(n)c.jpg">
+                """)
+        }
+        let (entry, _) = try env.publish(script: scraperScript)
+        try await env.installAndEnable(entry)
+        await env.runtime.prepare()
+        let series = ItemKey(sourceId: "test.source", url: "/s/1")
+        let (manga, chapters) = try await env.runtime.details(of: series)
+        try await env.db.upsertManga(manga)
+        try await env.db.syncChapters(of: series, with: chapters)
+        return (env, makeManager(env), series,
+                ItemKey(sourceId: "test.source", url: "/ch/1"), ItemKey(sourceId: "test.source", url: "/ch/2"))
+    }
+
+    private func waitUntil(_ timeout: TimeInterval = 15, _ condition: () async -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return false
+    }
+
+    func testDownloadsChapterAndServesItFromDisk() async throws {
+        let (env, manager, _, ch1, _) = try await setup()
+        await manager.enqueue([ch1])
+        let done = await waitUntil { (try? await env.db.downloadInfo(ch1))?.state == .done }
+        XCTAssertTrue(done, "chapter should finish downloading")
+
+        let rows = try await env.db.downloadRows()
+        XCTAssertEqual(rows.first?.pagesDone, 3)
+        XCTAssertGreaterThan(rows.first?.bytes ?? 0, 0)
+        let pages = await manager.localPages(for: ch1)
+        XCTAssertEqual(pages?.count, 3)
+        XCTAssertTrue(pages?.allSatisfy { $0.imageURL.isFileURL } ?? false)
+        XCTAssertEqual(try String(contentsOf: try XCTUnwrap(pages?.first?.imageURL)), "IMAGE:1a.jpg")
+        let chapterRows = try await env.db.chapterRows(of: ItemKey(sourceId: "test.source", url: "/s/1"))
+        XCTAssertEqual(chapterRows.first { $0.id == ch1 }?.downloadState, .done)
+
+        await manager.delete([ch1])
+        let gone = await manager.localPages(for: ch1)
+        XCTAssertNil(gone)
+    }
+
+    func testPauseHoldsTheQueueUntilResumed() async throws {
+        let (env, manager, _, ch1, _) = try await setup()
+        await manager.setPaused(true)
+        await manager.enqueue([ch1])
+        try await Task.sleep(for: .milliseconds(700))
+        let paused = try await env.db.downloadInfo(ch1)
+        XCTAssertEqual(paused?.state, .queued, "nothing runs while paused")
+        await manager.setPaused(false)
+        let done = await waitUntil { (try? await env.db.downloadInfo(ch1))?.state == .done }
+        XCTAssertTrue(done)
+        UserDefaults.standard.removeObject(forKey: "downloads.paused")
+    }
+
+    func testStorageCleanupOnlyRemovesReadChapters() async throws {
+        let (env, manager, _, ch1, ch2) = try await setup()
+        await manager.enqueue([ch1, ch2])
+        let both = await waitUntil {
+            let a = (try? await env.db.downloadInfo(ch1))?.state, b = (try? await env.db.downloadInfo(ch2))?.state
+            return a == .done && b == .done
+        }
+        XCTAssertTrue(both)
+
+        let removedNothing = await manager.evictRead(toFit: 1)
+        XCTAssertEqual(removedNothing, 0, "unread chapters are never evicted")
+
+        try await env.db.markChapters([ch1], read: true)
+        let removed = await manager.evictRead(toFit: 1)
+        XCTAssertEqual(removed, 1)
+        let first = await manager.localPages(for: ch1)
+        let second = await manager.localPages(for: ch2)
+        XCTAssertNil(first)
+        XCTAssertNotNil(second)
+
+        try await env.db.markChapters([ch2], read: true)
+        let cleared = await manager.clearRead()
+        XCTAssertEqual(cleared, 1)
+    }
+
+    func testDeleteAfterReadingAppliesOnlyWhenEnabledAndFinished() async throws {
+        let (env, manager, _, ch1, _) = try await setup()
+        await manager.enqueue([ch1])
+        _ = await waitUntil { (try? await env.db.downloadInfo(ch1))?.state == .done }
+
+        await manager.chapterClosed(ch1, finished: true)               // setting off
+        let kept = await manager.localPages(for: ch1)
+        XCTAssertNotNil(kept)
+
+        var settings = DownloadSettings(); settings.deleteAfterReading = true
+        await manager.apply(settings)
+        await manager.chapterClosed(ch1, finished: false)              // not finished
+        let stillThere = await manager.localPages(for: ch1)
+        XCTAssertNotNil(stillThere)
+        await manager.chapterClosed(ch1, finished: true)
+        let removed = await manager.localPages(for: ch1)
+        XCTAssertNil(removed)
+    }
+}

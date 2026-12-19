@@ -40,6 +40,10 @@ struct DownloadsView: View {
                 }
                 .padding(18).glassCard(corner: 26)
 
+                ToggleRow(title: "Pause downloads", subtitle: "Queued chapters wait until you resume.",
+                          isOn: Binding(get: { app.downloadsPaused }, set: { app.setDownloadsPaused($0) }))
+                    .padding(18).glassCard(corner: 26)
+
                 if rows.isEmpty {
                     EmptyState(icon: "arrow.down.circle", title: "No downloads",
                                message: "Open a series, choose Select, pick chapters and tap Download.")

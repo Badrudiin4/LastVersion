@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @Environment(AppState.self) private var app
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         @Bindable var app = app
@@ -46,7 +47,11 @@ struct RootView: View {
             await refreshSourceCount()
             await app.runtime.prepare()
             app.runtimeEpoch += 1
+            await app.configureDownloads()
             await app.downloads.start()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { app.enteredBackground() }
         }
         .onChange(of: app.showProfile) { _, open in
             if !open { Task { await refreshSourceCount() } }

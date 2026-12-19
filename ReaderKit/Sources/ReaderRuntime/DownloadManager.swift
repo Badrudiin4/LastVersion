@@ -1,20 +1,43 @@
 import Foundation
+import Network
 import ReaderCore
 import ReaderPersistence
 
-/// Downloads chapter pages to disk, one chapter at a time per source, a few pages in parallel.
-/// Resumable: pages already on disk are skipped when a chapter is retried or the app restarts.
-/// Runs while the app is alive (a long-running background session is a later step).
+public struct DownloadSettings: Codable, Equatable, Sendable {
+    /// Pages fetched in parallel per chapter (1...6).
+    public var pagesInFlight = 3
+    public var wifiOnly = false
+    /// Remove a downloaded chapter once it has been read to the end and the reader is closed.
+    public var deleteAfterReading = false
+    /// 0 = no limit. When exceeded, chapters you have already read are removed, oldest first.
+    public var storageLimitMB = 0
+    public var notifyWhenDone = true
+    public init() {}
+}
+
+/// Downloads chapter pages to disk, one chapter at a time per source. Resumable: pages already on disk are
+/// skipped when a chapter is retried or the app restarts. Runs while the app is alive (the app asks iOS for
+/// extra background time while the queue is busy).
 public actor DownloadManager {
-    public static let pagesInFlight = 3
+    public typealias PageLoader = @Sendable (URLRequest) async throws -> (URL, URLResponse)
 
     private let db: AppDatabase
     private let runtime: SourceRuntime
+    private let loader: PageLoader
     public nonisolated let root: URL
-    private var workers: [SourceID: Task<Void, Never>] = [:]
 
-    public init(db: AppDatabase, runtime: SourceRuntime, root: URL) {
-        self.db = db; self.runtime = runtime; self.root = root
+    private var settings = DownloadSettings()
+    private var paused: Bool
+    private var unmetered = true
+    private var monitor: NWPathMonitor?
+    private var workers: [SourceID: Task<Void, Never>] = [:]
+    private var completedSinceIdle = 0
+    private var idleHandler: (@Sendable (_ completed: Int, _ shouldNotify: Bool) -> Void)?
+
+    public init(db: AppDatabase, runtime: SourceRuntime, root: URL,
+                loader: @escaping PageLoader = { try await URLSession.shared.download(for: $0) }) {
+        self.db = db; self.runtime = runtime; self.root = root; self.loader = loader
+        self.paused = UserDefaults.standard.bool(forKey: "downloads.paused")
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         var values = URLResourceValues(); values.isExcludedFromBackup = true
         var mutableRoot = root
@@ -25,7 +48,39 @@ public actor DownloadManager {
 
     public func start() async {
         try? await db.resetStuckDownloads()
+        if monitor == nil {
+            let m = NWPathMonitor()
+            m.pathUpdateHandler = { [weak self] path in
+                let free = !path.isExpensive
+                Task { await self?.networkChanged(unmetered: free) }
+            }
+            m.start(queue: DispatchQueue(label: "reader.downloads.path"))
+            monitor = m
+        }
         await kick()
+    }
+
+    public func apply(_ new: DownloadSettings) async {
+        settings = new
+        await kick()
+    }
+
+    public func setPaused(_ value: Bool) async {
+        paused = value
+        UserDefaults.standard.set(value, forKey: "downloads.paused")
+        if !value { await kick() }
+    }
+
+    public func isPaused() -> Bool { paused }
+
+    public func setIdleHandler(_ handler: @escaping @Sendable (_ completed: Int, _ shouldNotify: Bool) -> Void) {
+        idleHandler = handler
+    }
+
+    /// True while something is queued or running and the queue is allowed to run.
+    public func hasWork() async -> Bool {
+        guard canRun else { return false }
+        return !workers.isEmpty || ((try? await db.hasActiveDownloads()) ?? false)
     }
 
     public func enqueue(_ keys: [ItemKey]) async {
@@ -44,10 +99,39 @@ public actor DownloadManager {
         try? await db.removeDownloadRows(keys)
     }
 
-    /// Call before removing a source: deletes its files (the database rows go with the source).
-    public func deleteFiles(sourceId: SourceID) async {
-        let paths = (try? await db.downloadPaths(sourceId: sourceId)) ?? []
-        for p in paths { try? FileManager.default.removeItem(at: root.appendingPathComponent(p, isDirectory: true)) }
+    public func deleteAll() async {
+        let keys = ((try? await db.downloadRows()) ?? []).map(\.key)
+        await delete(keys)
+    }
+
+    /// Removes every downloaded chapter that has been read. Returns how many were removed.
+    @discardableResult
+    public func clearRead() async -> Int {
+        let read = (try? await db.readDownloads()) ?? []
+        await delete(read.map(\.key))
+        return read.count
+    }
+
+    /// Removes read chapters, oldest first, until the downloads fit in `limitBytes`. Unread chapters are never touched.
+    @discardableResult
+    public func evictRead(toFit limitBytes: Int) async -> Int {
+        var total = (try? await db.downloadedBytes()) ?? 0
+        guard total > limitBytes else { return 0 }
+        var removed = 0
+        for candidate in (try? await db.readDownloads()) ?? [] {
+            if total <= limitBytes { break }
+            await delete([candidate.key])
+            total -= candidate.bytes
+            removed += 1
+        }
+        return removed
+    }
+
+    /// Called by the reader when it closes a chapter.
+    public func chapterClosed(_ key: ItemKey, finished: Bool) async {
+        guard settings.deleteAfterReading, finished,
+              let info = try? await db.downloadInfo(key), info.state == .done else { return }
+        await delete([key])
     }
 
     /// Local page files for a fully downloaded chapter, or nil.
@@ -59,21 +143,41 @@ public actor DownloadManager {
         return sorted.enumerated().map { Page(index: $0.offset, imageURL: dir.appendingPathComponent($0.element)) }
     }
 
-    // MARK: Workers
+    /// Call before removing a source: deletes its files (the database rows go with the source).
+    public func deleteFiles(sourceId: SourceID) async {
+        let paths = (try? await db.downloadPaths(sourceId: sourceId)) ?? []
+        for p in paths { try? FileManager.default.removeItem(at: root.appendingPathComponent(p, isDirectory: true)) }
+    }
+
+    // MARK: Queue
+
+    private var canRun: Bool { !paused && (!settings.wifiOnly || unmetered) }
+
+    private func networkChanged(unmetered free: Bool) async {
+        unmetered = free
+        if canRun { await kick() }
+    }
 
     private func kick() async {
-        guard let sources = try? await db.queuedDownloadSources() else { return }
+        guard canRun, let sources = try? await db.queuedDownloadSources() else { return }
         for id in sources where workers[id] == nil {
             workers[id] = Task { await self.work(id) }
         }
     }
 
     private func work(_ id: SourceID) async {
-        while let key = try? await db.claimNextDownload(sourceId: id) {
+        while canRun, let key = try? await db.claimNextDownload(sourceId: id) {
             await download(key)
         }
         workers[id] = nil
-        if let queued = try? await db.queuedDownloadSources(), queued.contains(id) { await kick() }
+        if canRun, let queued = try? await db.queuedDownloadSources(), queued.contains(id) { await kick() }
+        if workers.isEmpty { finishIdle() }
+    }
+
+    private func finishIdle() {
+        let completed = completedSinceIdle
+        completedSinceIdle = 0
+        idleHandler?(completed, completed > 0 && settings.notifyWhenDone)
     }
 
     private func download(_ key: ItemKey) async {
@@ -85,10 +189,14 @@ public actor DownloadManager {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             try await db.updateDownload(key, total: pages.count, done: 0, path: relative)
 
-            var done = 0, bytes = 0
-            var index = 0
+            let width = max(1, min(settings.pagesInFlight, 6))
+            var done = 0, bytes = 0, index = 0
             while index < pages.count {
-                let batch = Array(pages[index..<min(index + Self.pagesInFlight, pages.count)])
+                if !canRun {                                   // paused or off Wi-Fi mid-chapter: finish later
+                    try await db.updateDownload(key, state: .queued, done: done, bytes: bytes)
+                    return
+                }
+                let batch = Array(pages[index..<min(index + width, pages.count)])
                 let sizes = try await withThrowingTaskGroup(of: Int.self) { group -> [Int] in
                     for page in batch {
                         group.addTask { try await self.fetchPage(page, sourceId: key.sourceId, dir: dir) }
@@ -103,6 +211,8 @@ public actor DownloadManager {
                 try await db.updateDownload(key, done: done, bytes: bytes)
             }
             try await db.updateDownload(key, state: .done, total: pages.count, done: pages.count, bytes: bytes, path: relative)
+            completedSinceIdle += 1
+            if settings.storageLimitMB > 0 { await evictRead(toFit: settings.storageLimitMB * 1_000_000) }
         } catch {
             try? await db.updateDownload(key, state: .failed)
         }
@@ -121,7 +231,7 @@ public actor DownloadManager {
         for attempt in 0..<3 {
             if attempt > 0 { try? await Task.sleep(for: .seconds(Double(attempt))) }
             do {
-                let (tmp, response) = try await URLSession.shared.download(for: request)
+                let (tmp, response) = try await loader(request)
                 defer { try? FileManager.default.removeItem(at: tmp) }
                 if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
                     throw SourceError.network("HTTP \(http.statusCode) while downloading a page.")

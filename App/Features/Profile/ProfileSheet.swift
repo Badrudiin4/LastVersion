@@ -97,6 +97,12 @@ struct SettingsView: View {
                 }
                 .buttonStyle(.plain)
 
+                NavigationLink { DownloadSettingsView() } label: {
+                    ProfileRow(icon: "arrow.down.circle", title: "Download manager",
+                               subtitle: "Wi-Fi only, storage limit, auto-delete, notifications")
+                }
+                .buttonStyle(.plain)
+
                 SettingsCard("Loading", footer: "Higher values use more data and memory.") {
                     Stepper("Prefetch \(prefetch) pages ahead", value: $prefetch, in: 1...8)
                         .font(.app(17))

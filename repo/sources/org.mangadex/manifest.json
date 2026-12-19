@@ -1,0 +1,13 @@
+{
+  "id": "org.mangadex",
+  "name": "MangaDex",
+  "lang": "en",
+  "version": 1,
+  "kind": "manga",
+  "types": ["sourceProvider"],
+  "permissions": ["network"],
+  "domains": ["api.mangadex.org", "uploads.mangadex.org", "mangadex.org", "*.mangadex.network"],
+  "capabilities": ["latest"],
+  "author": "Reader",
+  "homepage": "https://mangadex.org"
+}

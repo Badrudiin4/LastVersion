@@ -20,6 +20,28 @@
       "author": "Reader",
       "package": "packages/org.archive.comics-1.json",
       "sha256": "d6741d79dab4f3ce2adff189a8dd176d7689de57641e06869ec0fb620a25f202"
+    },
+    {
+      "id": "org.mangadex",
+      "name": "MangaDex",
+      "lang": "en",
+      "version": 1,
+      "kind": "manga",
+      "types": [
+        "sourceProvider"
+      ],
+      "permissions": [
+        "network"
+      ],
+      "domains": [
+        "api.mangadex.org",
+        "uploads.mangadex.org",
+        "mangadex.org",
+        "*.mangadex.network"
+      ],
+      "author": "Reader",
+      "package": "packages/org.mangadex-1.json",
+      "sha256": "26691a44be64af5796c9cdc9a48e149ab86db44ba26ad91b36d3049c8d0926e6"
     }
   ]
 }

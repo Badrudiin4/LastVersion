@@ -81,6 +81,10 @@ struct ReaderView: View {
         .onDisappear {
             flushReadingTime()
             UIApplication.shared.isIdleTimerDisabled = false
+            let key = model.chapter.key
+            let finished = !model.pages.isEmpty && model.lastPage >= model.pages.count - 1
+            let downloads = app.downloads
+            Task { await downloads.chapterClosed(key, finished: finished) }
         }
         .onChange(of: model.spreadID) { _, _ in
             model.lastPage = model.currentPage

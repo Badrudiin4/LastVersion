@@ -151,4 +151,22 @@ extension AppDatabase {
             try Int.fetchOne(db, sql: "SELECT COALESCE(SUM(bytes), 0) FROM download WHERE state = 'done'") ?? 0
         }
     }
+
+    /// Fully downloaded chapters the user has already finished, oldest first: what storage cleanup may remove.
+    public func readDownloads() async throws -> [(key: ItemKey, bytes: Int)] {
+        try await reader.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT d.sourceId, d.itemUrl, d.bytes FROM download d
+                JOIN chapterProgress p ON p.sourceId = d.sourceId AND p.chapterUrl = d.itemUrl
+                WHERE d.kind = 'chapter' AND d.state = 'done' AND p.completed = 1
+                ORDER BY d.updatedAt
+                """).map { (key: ItemKey(sourceId: $0["sourceId"], url: $0["itemUrl"]), bytes: $0["bytes"]) }
+        }
+    }
+
+    public func hasActiveDownloads() async throws -> Bool {
+        try await reader.read { db in
+            (try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM download WHERE state IN ('queued','running')") ?? 0) > 0
+        }
+    }
 }
