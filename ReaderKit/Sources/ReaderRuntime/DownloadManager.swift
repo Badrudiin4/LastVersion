@@ -80,7 +80,8 @@ public actor DownloadManager {
     /// True while something is queued or running and the queue is allowed to run.
     public func hasWork() async -> Bool {
         guard canRun else { return false }
-        return !workers.isEmpty || ((try? await db.hasActiveDownloads()) ?? false)
+        if !workers.isEmpty { return true }
+        return (try? await db.hasActiveDownloads()) ?? false
     }
 
     public func enqueue(_ keys: [ItemKey]) async {
