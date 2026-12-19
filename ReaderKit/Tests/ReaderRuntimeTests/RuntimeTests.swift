@@ -238,3 +238,137 @@ final class RuntimeTests: XCTestCase {
         XCTAssertEqual(s[0].manifest.version, 2)
     }
 }
+
+
+let mangayomiDemo = #"""
+const mangayomiSources = [{ "id": 123, "name": "Demo", "lang": "en", "baseUrl": "https://demo.test" }];
+class DefaultExtension extends MProvider {
+  constructor() { super(); this.client = new Client(); }
+  getHeaders(url) { return { Referer: this.source.baseUrl + "/", "user-agent": this.getPreference("ua") }; }
+  getPreference(key) { return new SharedPreferences().get(key); }
+  async getPopular(page) {
+    const res = await this.client.get(this.source.baseUrl + "/popular?p=" + page, this.getHeaders());
+    const doc = new Document(res.body);
+    const list = doc.select("div.item").map((e) => ({ name: e.selectFirst("h3").text, imageUrl: e.selectFirst("img").getSrc, link: e.selectFirst("a").getHref }));
+    return { list, hasNextPage: doc.selectFirst("a.next") != null };
+  }
+  async getLatestUpdates(page) { return this.getPopular(page); }
+  async search(query, page, filters) {
+    const res = await this.client.get(this.source.baseUrl + "/s?q=" + encodeURIComponent(query));
+    return { list: new Document(res.body).select("div.item").map((e) => ({ name: e.selectFirst("h3").text, imageUrl: "", link: e.selectFirst("a").getHref })), hasNextPage: false };
+  }
+  async getDetail(url) {
+    const res = await this.client.get(this.source.baseUrl + url);
+    const doc = new Document(res.body);
+    const list = await this.client.get(this.source.baseUrl + url + "/chapters");
+    const chapters = new Document(list.body).select("li a").map((a) => ({ name: a.text, url: a.getHref, dateUpload: "1700000000000" }));
+    return { description: doc.selectFirst(".desc").text, imageUrl: doc.selectFirst("img").getSrc, author: "Au", genre: doc.select(".g").map((g) => g.text), status: 1, chapters };
+  }
+  async getPageList(url) {
+    const res = await this.client.get(this.source.baseUrl + url);
+    return new Document(res.body).select("img.p").map((i) => ({ url: i.attr("data-src") }));
+  }
+  getFilterList() { return []; }
+  getSourcePreferences() { return [{ key: "ua", listPreference: { title: "UA", summary: "", valueIndex: 1, entries: ["x", "y"], entryValues: ["ua-x", "ua-y"] } }]; }
+}
+"""#
+
+final class MangayomiTests: XCTestCase {
+    private func setupRepo(_ env: Env, script: String = mangayomiDemo) {
+        env.http.route("https://repo.test/index.json", text: #"""
+            [{"name":"Demo","id":123,"baseUrl":"https://demo.test","lang":"en","version":"0.1.4","itemType":0,"sourceCodeUrl":"https://repo.test/demo.js","sourceCodeLanguage":1,"hasCloudflare":false},
+             {"name":"Dart source","id":5,"baseUrl":"https://d.test","lang":"en","version":"0.0.1","itemType":0,"sourceCodeUrl":"https://repo.test/d.dart","sourceCodeLanguage":0},
+             {"name":"Anime source","id":6,"baseUrl":"https://a.test","lang":"en","version":"0.0.1","itemType":1,"sourceCodeUrl":"https://repo.test/a.js","sourceCodeLanguage":1}]
+            """#)
+        env.http.route("https://repo.test/demo.js", text: script)
+        env.http.route("https://demo.test/popular?p=1", text: """
+            <div class="item"><a href="/m/1"><img src="/c/1.jpg"><h3> One </h3></a></div>
+            <div class="item"><a href="/m/2"><img data-src="/c/2.jpg"><h3>Two</h3></a></div><a class="next">n</a>
+            """)
+        env.http.route("https://demo.test/s?q=x%20men", text: #"<div class="item"><a href="/m/9"><h3>Found</h3></a></div>"#)
+        env.http.route("https://demo.test/m/1", text: #"<p class="desc">Desc here</p><img src="/big.jpg"><span class="g">Action</span>"#)
+        env.http.route("https://demo.test/m/1/chapters", text: #"<ul><li><a href="/c/2">Ch 2</a></li><li><a href="/c/1">Ch 1</a></li></ul>"#)
+        env.http.route("https://demo.test/c/1", text: #"<img class="p" data-src="/p/1.jpg"><img class="p" data-src="https://cdn.other.test/p/2.jpg">"#)
+    }
+
+    private func install(_ env: Env) async throws -> IndexEntry {
+        try await env.addRepo()
+        let listing = await env.repos.listings()
+        let entries = listing.first?.index?.extensions ?? []
+        XCTAssertEqual(entries.map(\.id), ["mangayomi.123"], "Dart and anime sources are not offered")
+        XCTAssertEqual(entries.first?.version, 1004)
+        XCTAssertNil(entries.first?.sha256)
+        let entry = try XCTUnwrap(entries.first)
+        try await env.repos.install(entry, from: env.repo, signingKey: nil)
+        return entry
+    }
+
+    func testInstallsFromMangayomiIndexAndRunsEndToEnd() async throws {
+        let env = try Env()
+        setupRepo(env)
+        _ = try await install(env)
+
+        var s = try await env.db.installedSources()
+        XCTAssertEqual(s[0].manifest.engine, .mangayomi)
+        XCTAssertEqual(s[0].manifest.domains, ["*"])
+        XCTAssertFalse(s[0].enabled, "installed disabled")
+        do { _ = try await env.runtime.catalog(section: .manga); XCTFail() }
+        catch { XCTAssertEqual(error as? SourceError, .notEnabled) }
+
+        try await env.db.grantPermissions("mangayomi.123", [.network])
+        try await env.db.setSourceEnabled("mangayomi.123", true)
+        s = try await env.db.installedSources()
+        XCTAssertTrue(s[0].enabled)
+
+        let catalog = try await env.runtime.catalog(section: .manga)
+        let first = try XCTUnwrap(catalog.sections.first)
+        XCTAssertEqual(first.items.map(\.title), ["One", "Two"])
+        XCTAssertEqual(first.items.map { $0.coverURL?.absoluteString }, ["https://demo.test/c/1.jpg", "https://demo.test/c/2.jpg"])
+
+        let found = try await env.runtime.search(section: .manga, query: "x men")
+        XCTAssertEqual(found.map(\.title), ["Found"])
+
+        let key = ItemKey(sourceId: "mangayomi.123", url: "/m/1")
+        try await env.db.upsertManga(Manga(key: key, title: "One"))
+        let (manga, chapters) = try await env.runtime.details(of: key)
+        XCTAssertEqual(manga.title, "One", "title is kept when the source's details have none")
+        XCTAssertEqual(manga.summary, "Desc here")
+        XCTAssertEqual(manga.status, .completed)
+        XCTAssertEqual(chapters.map(\.name), ["Ch 2", "Ch 1"])
+        XCTAssertEqual(chapters.first?.dateUpload, Date(timeIntervalSince1970: 1_700_000_000))
+
+        let pages = try await env.runtime.pages(of: ItemKey(sourceId: "mangayomi.123", url: "/c/1"))
+        XCTAssertEqual(pages.map(\.imageURL.absoluteString), ["https://demo.test/p/1.jpg", "https://cdn.other.test/p/2.jpg"])
+
+        let guardOK = env.runtime.imageGuard.request(for: URL(string: "https://cdn.other.test/p/2.jpg")!, sourceId: "mangayomi.123")
+        XCTAssertEqual(guardOK?.value(forHTTPHeaderField: "Referer"), "https://demo.test/")
+        XCTAssertEqual(guardOK?.value(forHTTPHeaderField: "user-agent"), "ua-y", "preference default reaches the headers")
+        XCTAssertNil(env.runtime.imageGuard.request(for: URL(string: "https://192.168.1.1/a.jpg")!, sourceId: "mangayomi.123"))
+        XCTAssertNil(env.runtime.imageGuard.request(for: URL(string: "https://localhost/a.jpg")!, sourceId: "mangayomi.123"))
+        XCTAssertNil(env.runtime.imageGuard.request(for: URL(string: "http://demo.test/a.jpg")!, sourceId: "mangayomi.123"))
+    }
+
+    func testAnySiteIsAllowedButLocalNetworksAreNot() async throws {
+        let env = try Env()
+        let evil = mangayomiDemo.replacingOccurrences(of: "this.source.baseUrl + \"/popular?p=\" + page",
+                                                       with: "\"https://192.168.1.10/admin?p=\" + page")
+        setupRepo(env, script: evil)
+        _ = try await install(env)
+        try await env.db.grantPermissions("mangayomi.123", [.network])
+        try await env.db.setSourceEnabled("mangayomi.123", true)
+        do { _ = try await env.runtime.catalog(section: .manga); XCTFail("LAN address must be blocked") }
+        catch { XCTAssertTrue("\(error.localizedDescription)".contains("192.168.1.10"), "\(error)") }
+        XCTAssertFalse(env.http.requested.contains { $0.host == "192.168.1.10" })
+    }
+
+    func testNonMangayomiScriptIsRejectedAtInstall() async throws {
+        let env = try Env()
+        setupRepo(env, script: "console.log('hello')")
+        try await env.addRepo()
+        let entries = await env.repos.listings().first?.index?.extensions ?? []
+        do { try await env.repos.install(try XCTUnwrap(entries.first), from: env.repo, signingKey: nil); XCTFail() }
+        catch { XCTAssertTrue("\(error.localizedDescription)".contains("not a Mangayomi")) }
+        let none = try await env.db.installedSources()
+        XCTAssertTrue(none.isEmpty)
+    }
+}

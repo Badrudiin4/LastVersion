@@ -26,6 +26,8 @@ private struct JSSeriesPage: Decodable { var items: [JSSeries]; var hasNext: Boo
 private struct JSDetails: Decodable {
     var title: String?; var cover: String?; var author: String?; var artist: String?
     var summary: String?; var genres: [String]?; var status: String?; var rating: Double?
+    /// Script-driven (Mangayomi) sources return their chapters together with the details.
+    var chapters: [JSChapter]?
 }
 private struct JSChapter: Decodable { var url: String; var name: String; var number: Double?; var scanlator: String?; var dateUpload: Double? }
 private struct JSPageEntry: Decodable { var url: String; var headers: [String: String]? }
@@ -35,6 +37,7 @@ private struct Fetched { let object: [String: Any]; let url: URL }
 public actor SourceRuntime {
     public struct Config: Sendable {
         public var callTimeout: TimeInterval = 20          // watchdog around every script call
+        public var asyncTimeout: TimeInterval = 90         // whole script-driven operation (several requests)
         public var executionLimit: TimeInterval = 15       // hard stop inside JavaScriptCore, when available
         public var minRequestInterval: TimeInterval = 0.35 // per source
         public var maxResponseBytes = 8_000_000
@@ -141,23 +144,34 @@ public actor SourceRuntime {
     }
 
     public func details(of key: ItemKey) async throws -> (manga: Manga, chapters: [Chapter]) {
-        try await perform(key.sourceId) { installed, source in
-            let detailsResponse = try await self.fetch(installed, source, request: "detailsRequest", args: [key.url])
-            let d = try await self.parse(source, "parseDetails", detailsResponse, as: JSDetails.self)
-            let chaptersResponse: Fetched
-            if try await source.has("chaptersRequest", timeout: self.config.callTimeout) {
-                chaptersResponse = try await self.fetch(installed, source, request: "chaptersRequest", args: [key.url])
+        let knownTitle = (try? await db.manga(key))?.title
+        return try await perform(key.sourceId) { installed, source in
+            let d: JSDetails
+            let rawChapters: [JSChapter]
+            let base: URL
+            if installed.manifest.engine == .mangayomi {
+                d = try await self.asyncCall(source, "details", [key.url], as: JSDetails.self)
+                rawChapters = d.chapters ?? []
+                base = Self.baseURL(installed)
             } else {
-                chaptersResponse = detailsResponse
+                let detailsResponse = try await self.fetch(installed, source, request: "detailsRequest", args: [key.url])
+                d = try await self.parse(source, "parseDetails", detailsResponse, as: JSDetails.self)
+                let chaptersResponse: Fetched
+                if try await source.has("chaptersRequest", timeout: self.config.callTimeout) {
+                    chaptersResponse = try await self.fetch(installed, source, request: "chaptersRequest", args: [key.url])
+                } else {
+                    chaptersResponse = detailsResponse
+                }
+                rawChapters = try await self.parse(source, "parseChapters", chaptersResponse, as: [JSChapter].self)
+                base = detailsResponse.url
             }
-            let raw = try await self.parse(source, "parseChapters", chaptersResponse, as: [JSChapter].self)
-
+            let title = (d.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let manga = Manga(
-                key: key, title: (d.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "Untitled",
-                coverURL: Self.resolve(d.cover, base: detailsResponse.url), author: d.author, artist: d.artist,
+                key: key, title: title.nonEmpty ?? knownTitle ?? "Untitled",
+                coverURL: Self.resolve(d.cover, base: base), author: d.author, artist: d.artist,
                 summary: d.summary, genres: d.genres ?? [],
                 status: PublicationStatus(rawValue: d.status ?? "") ?? .unknown, rating: d.rating)
-            let chapters: [Chapter] = raw.compactMap { c in
+            let chapters: [Chapter] = rawChapters.compactMap { c in
                 guard !c.url.isEmpty else { return nil }
                 return Chapter(key: ItemKey(sourceId: key.sourceId, url: c.url), mangaUrl: key.url,
                                name: c.name.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? "Chapter",
@@ -170,11 +184,19 @@ public actor SourceRuntime {
 
     public func pages(of chapter: ItemKey) async throws -> [Page] {
         try await perform(chapter.sourceId) { installed, source in
-            let response = try await self.fetch(installed, source, request: "pagesRequest", args: [chapter.url])
-            let raw = try await self.parse(source, "parsePages", response, as: [JSPageEntry].self)
+            let raw: [JSPageEntry]
+            let base: URL
+            if installed.manifest.engine == .mangayomi {
+                raw = try await self.asyncCall(source, "pages", [chapter.url], as: [JSPageEntry].self)
+                base = Self.baseURL(installed)
+            } else {
+                let response = try await self.fetch(installed, source, request: "pagesRequest", args: [chapter.url])
+                raw = try await self.parse(source, "parsePages", response, as: [JSPageEntry].self)
+                base = response.url
+            }
             var pages: [Page] = []
             for entry in raw {
-                guard let url = Self.resolve(entry.url, base: response.url) else { continue }
+                guard let url = Self.resolve(entry.url, base: base) else { continue }
                 pages.append(Page(index: pages.count, imageURL: url, headers: entry.headers ?? [:]))
             }
             return pages
@@ -185,6 +207,10 @@ public actor SourceRuntime {
 
     private func listing(_ id: SourceID, page: Int, latest: Bool) async throws -> SeriesListing {
         try await perform(id) { installed, source in
+            if installed.manifest.engine == .mangayomi {
+                let raw = try await self.asyncCall(source, latest ? "latest" : "popular", [page], as: JSSeriesPage.self)
+                return Self.map(raw, sourceId: id, base: Self.baseURL(installed))
+            }
             let request = latest ? "latestRequest" : "popularRequest"
             guard try await source.has(request, timeout: self.config.callTimeout) else {
                 throw SourceError.unsupported("\(installed.manifest.name) has no \(latest ? "latest" : "popular") list.")
@@ -197,6 +223,10 @@ public actor SourceRuntime {
 
     private func searchListing(_ id: SourceID, query: String) async throws -> SeriesListing {
         try await perform(id) { installed, source in
+            if installed.manifest.engine == .mangayomi {
+                let raw = try await self.asyncCall(source, "search", [query, 1], as: JSSeriesPage.self)
+                return Self.map(raw, sourceId: id, base: Self.baseURL(installed))
+            }
             let response = try await self.fetch(installed, source, request: "searchRequest",
                                                 args: [query, 1, [String: Any]()])
             let raw = try await self.parse(source, "parseSearch", response, as: JSSeriesPage.self)
@@ -263,7 +293,8 @@ public actor SourceRuntime {
               package.manifest == installed.manifest else {
             throw SourceError.runtime("The extension's files do not match what was approved. Reinstall it.")
         }
-        let source = try JSSource(manifest: installed.manifest, executionLimit: config.executionLimit)
+        let source = try JSSource(manifest: installed.manifest, executionLimit: config.executionLimit,
+                                  fetch: makeFetchHandler(installed))
         try await source.boot(script: package.script, timeout: config.callTimeout)
 
         var headers: [String: String] = [:]
@@ -318,6 +349,56 @@ public actor SourceRuntime {
         let data = try await source.call(method, [fetched.object], timeout: config.callTimeout)
         do { return try JSONDecoder().decode(T.self, from: data) }
         catch { throw SourceError.parse("\(method) returned data in an unexpected shape. (\(error.localizedDescription))") }
+    }
+
+    private func asyncCall<T: Decodable>(_ source: JSSource, _ method: String, _ args: [Any], as type: T.Type) async throws -> T {
+        let data = try await source.callAsync(method, args, timeout: config.asyncTimeout)
+        do { return try JSONDecoder().decode(T.self, from: data) }
+        catch { throw SourceError.parse("\(method) returned data in an unexpected shape. (\(error.localizedDescription))") }
+    }
+
+    private static func baseURL(_ installed: InstalledSource) -> URL {
+        installed.manifest.homepage.flatMap { URL(string: $0) } ?? URL(string: "https://invalid.invalid")!
+    }
+
+    /// `host.fetch` for scripts that do their own networking. Same rules as the request/parse path:
+    /// https only, hosts must pass the permission policy (also on redirects), GET/HEAD/POST, size and rate limits.
+    private func makeFetchHandler(_ installed: InstalledSource) -> FetchHandler {
+        let policy = installed.policy
+        let id = installed.id
+        let http = self.http
+        let limiter = self.limiter
+        let maxBytes = config.maxResponseBytes
+        return { requestJSON in
+            struct Req: Decodable { var url: String; var method: String?; var headers: [String: String]?; var body: String? }
+            guard let req = try? JSONDecoder().decode(Req.self, from: Data(requestJSON.utf8)) else {
+                throw SourceError.parse("host.fetch needs { url, method?, headers?, body? }.")
+            }
+            guard let url = URL(string: req.url), url.scheme == "https", let host = url.host else {
+                throw SourceError.parse("Request URLs must be absolute https URLs (got \(req.url)).")
+            }
+            guard policy.allowsNetwork(to: host) else { throw SourceError.domainNotAllowed(host) }
+            let method = (req.method ?? "GET").uppercased()
+            guard ["GET", "HEAD", "POST"].contains(method) else {
+                throw SourceError.parse("Only GET, HEAD and POST are supported (got \(method)).")
+            }
+            await limiter.wait(for: id)
+            let result = try await http.send(
+                HTTPRequestSpec(url: url, method: method, headers: req.headers ?? [:], body: req.body.map { Data($0.utf8) }),
+                allowedHost: { policy.allowsNetwork(to: $0) }, maxBytes: maxBytes)
+            let text = String(decoding: result.data, as: UTF8.self)
+            if result.status == 403 || result.status == 503, Self.looksLikeChallenge(text) {
+                throw SourceError.challengeRequired(result.url)
+            }
+            let object: [String: Any] = ["status": result.status, "url": result.url.absoluteString,
+                                         "headers": result.headers, "text": text]
+            return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+        }
+    }
+
+    private static func looksLikeChallenge(_ body: String) -> Bool {
+        let head = body.prefix(4000).lowercased()
+        return head.contains("just a moment") || head.contains("cf-browser-verification") || head.contains("challenge-platform")
     }
 
     static func resolve(_ string: String?, base: URL) -> URL? {

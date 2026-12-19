@@ -15,10 +15,14 @@ public struct IndexEntry: Codable, Sendable, Identifiable, Hashable {
     public var author: String?
     /// URL of the package file, absolute or relative to the index.
     public var package: String
-    /// SHA-256 (hex) of the package file's exact bytes.
-    public var sha256: String
+    /// SHA-256 (hex) of the package file's exact bytes. Absent for third-party formats that publish none.
+    public var sha256: String?
     /// Base64 Ed25519 signature over the package file's bytes (needs the index's `signingKey`).
     public var signature: String?
+    /// nil = this app's own format.
+    public var engine: SourceEngine? = nil
+    public var notes: String? = nil
+    public var homepage: String? = nil
 }
 
 public struct RepoIndex: Codable, Sendable {
@@ -71,13 +75,55 @@ public final class RepoService: @unchecked Sendable {
         guard let url = URL(string: repo.url), url.scheme == "https" else { throw RepoError.notHTTPS }
         let result = try await http.send(HTTPRequestSpec(url: url), allowedHost: { _ in true }, maxBytes: 1_000_000)
         guard (200..<300).contains(result.status) else { throw RepoError.http(result.status) }
-        do {
-            let index = try JSONDecoder().decode(RepoIndex.self, from: result.data)
-            try? await db.touchRepo(repo.url, name: index.name)
-            return index
-        } catch {
-            throw RepoError.badIndex(error.localizedDescription)
+        let index: RepoIndex
+        if let own = try? JSONDecoder().decode(RepoIndex.self, from: result.data) {
+            index = own
+        } else if let list = try? JSONDecoder().decode([MangayomiIndexEntry].self, from: result.data) {
+            index = Self.adapt(list, repoURL: url)
+        } else {
+            throw RepoError.badIndex("Not a recognised repository index.")
         }
+        try? await db.touchRepo(repo.url, name: index.name)
+        return index
+    }
+
+    // MARK: Mangayomi-format indexes
+
+    private struct MangayomiIndexEntry: Decodable {
+        var name: String
+        var id: Int
+        var baseUrl: String?
+        var lang: String?
+        var version: String?
+        var itemType: Int?
+        var sourceCodeUrl: String?
+        var sourceCodeLanguage: Int?
+        var hasCloudflare: Bool?
+        var isNsfw: Bool?
+    }
+
+    /// Keeps only what this app can run: manga sources written in JavaScript. Dart sources, anime and
+    /// novels are skipped.
+    private static func adapt(_ list: [MangayomiIndexEntry], repoURL: URL) -> RepoIndex {
+        let entries: [IndexEntry] = list.compactMap { m in
+            guard m.itemType == 0, m.sourceCodeLanguage == 1, let code = m.sourceCodeUrl else { return nil }
+            var notes: [String] = []
+            if m.hasCloudflare == true { notes.append("May need a browser check (not supported).") }
+            if m.isNsfw == true { notes.append("Adult content.") }
+            return IndexEntry(id: "mangayomi.\(m.id)", name: m.name, lang: m.lang ?? "all", version: versionNumber(m.version),
+                              kind: .manga, types: nil, permissions: nil, domains: nil, author: nil, package: code,
+                              sha256: nil, signature: nil, engine: .mangayomi,
+                              notes: notes.isEmpty ? nil : notes.joined(separator: " "), homepage: m.baseUrl)
+        }
+        let parts = repoURL.pathComponents.filter { $0 != "/" }
+        let name = parts.count >= 2 ? "\(parts[0])/\(parts[1])" : (repoURL.host ?? "Mangayomi repository")
+        return RepoIndex(name: name, signingKey: nil, extensions: entries)
+    }
+
+    /// "0.1.4" becomes 1004 so that newer versions compare higher.
+    static func versionNumber(_ text: String?) -> Int {
+        let parts = (text ?? "0").split(separator: ".").map { Int($0) ?? 0 }
+        return (parts.count > 0 ? parts[0] : 0) * 1_000_000 + (parts.count > 1 ? parts[1] : 0) * 1_000 + (parts.count > 2 ? parts[2] : 0)
     }
 
     /// Every saved repository's index, fetched in parallel. One broken repository never hides the others.
@@ -102,6 +148,7 @@ public final class RepoService: @unchecked Sendable {
     /// Order matters: hash, then signature, then manifest checks, and only then does anything touch disk.
     @discardableResult
     public func install(_ entry: IndexEntry, from repo: RepoInfo, signingKey: String?) async throws -> InstallOutcome {
+        if entry.engine == .mangayomi { return try await installMangayomi(entry, from: repo) }
         guard let indexURL = URL(string: repo.url), indexURL.scheme == "https",
               let packageURL = URL(string: entry.package, relativeTo: indexURL)?.absoluteURL,
               packageURL.scheme == "https" else { throw RepoError.notHTTPS }
@@ -111,7 +158,7 @@ public final class RepoService: @unchecked Sendable {
         let data = download.data
 
         let hash = Hashing.sha256Hex(data)
-        guard hash == entry.sha256.lowercased() else { throw RepoError.hashMismatch }
+        guard let expected = entry.sha256?.lowercased(), hash == expected else { throw RepoError.hashMismatch }
 
         var signed = false
         if let key = signingKey {
@@ -132,22 +179,50 @@ public final class RepoService: @unchecked Sendable {
         guard !package.script.isEmpty, package.script.utf8.count <= 1_000_000 else {
             throw RepoError.badPackage("The script is empty or larger than 1 MB.")
         }
+        return try await finish(package: package, data: data, hash: hash, repo: repo, signed: signed)
+    }
+
+    /// Mangayomi-format sources are a single JavaScript file with no published checksum. The app wraps the
+    /// script in its own package, hashes THAT, and pins the hash: later tampering with the stored files is
+    /// detected, but the download itself rests on HTTPS alone (the UI says so).
+    private func installMangayomi(_ entry: IndexEntry, from repo: RepoInfo) async throws -> InstallOutcome {
+        guard let indexURL = URL(string: repo.url), indexURL.scheme == "https",
+              let scriptURL = URL(string: entry.package, relativeTo: indexURL)?.absoluteURL,
+              scriptURL.scheme == "https" else { throw RepoError.notHTTPS }
+        let download = try await http.send(HTTPRequestSpec(url: scriptURL), allowedHost: { _ in true }, maxBytes: 1_000_000)
+        guard (200..<300).contains(download.status) else { throw RepoError.http(download.status) }
+        let script = String(decoding: download.data, as: UTF8.self)
+        guard script.contains("DefaultExtension"), script.contains("mangayomiSources") else {
+            throw RepoError.badPackage("This is not a Mangayomi JavaScript source.")
+        }
+        let manifest = SourceManifest(id: entry.id, name: entry.name, lang: entry.lang, version: entry.version,
+                                      kind: entry.kind, domains: ["*"], types: [.sourceProvider], permissions: [.network],
+                                      author: entry.author, homepage: entry.homepage, engine: .mangayomi)
+        let package = ExtensionPackage(manifest: manifest, script: script)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(package)
+        return try await finish(package: package, data: data, hash: Hashing.sha256Hex(data), repo: repo, signed: false)
+    }
+
+    private func finish(package: ExtensionPackage, data: Data, hash: String, repo: RepoInfo, signed: Bool) async throws -> InstallOutcome {
+        let id = package.manifest.id
         let issues = package.manifest.validate()
         guard issues.isEmpty else { throw SourceStoreError.invalidManifest(issues) }
 
-        if let installed = try await db.installedSources().first(where: { $0.id == entry.id }),
-           entry.version < installed.manifest.version {
-            throw RepoError.downgrade(installed: installed.manifest.version, offered: entry.version)
+        if let installed = try await db.installedSources().first(where: { $0.id == id }),
+           package.manifest.version < installed.manifest.version {
+            throw RepoError.downgrade(installed: installed.manifest.version, offered: package.manifest.version)
         }
 
-        try files.stage(data, id: entry.id)
+        try files.stage(data, id: id)
         do {
             try await db.installSource(package.manifest, packageSHA256: hash, repoURL: repo.url)
         } catch {
-            files.discardStaged(id: entry.id)
+            files.discardStaged(id: id)
             throw error
         }
-        try files.commit(id: entry.id)
+        try files.commit(id: id)
         return InstallOutcome(signed: signed)
     }
 

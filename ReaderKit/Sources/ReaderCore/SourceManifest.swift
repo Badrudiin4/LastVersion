@@ -1,5 +1,14 @@
 import Foundation
 
+/// How an extension's script is executed.
+public enum SourceEngine: String, Codable, Sendable {
+    /// This app's own contract (`docs/reader-extension.d.ts`): request/parse pairs, sites declared up front.
+    case native
+    /// Sources written for Mangayomi's JavaScript API, run through a compatibility layer. They fetch
+    /// from sites nobody can list in advance, so they may declare `"*"` (any public https host).
+    case mangayomi
+}
+
 /// `manifest.json` inside an extension package. Declarative only; contains no code.
 public struct SourceManifest: Hashable, Codable, Sendable {
     public var id: SourceID
@@ -21,22 +30,24 @@ public struct SourceManifest: Hashable, Codable, Sendable {
     public var permissions: [ExtensionPermission]
     public var author: String?
     public var homepage: String?
+    public var engine: SourceEngine
 
     public init(id: SourceID, name: String, lang: String, version: Int, kind: SourceKind,
                 domains: [String], capabilities: [String] = [], entry: String = "source.js",
                 minHostAPI: Int = 1, types: [ExtensionType] = [.sourceProvider],
-                permissions: [ExtensionPermission]? = nil, author: String? = nil, homepage: String? = nil) {
+                permissions: [ExtensionPermission]? = nil, author: String? = nil, homepage: String? = nil,
+                engine: SourceEngine = .native) {
         self.id = id; self.name = name; self.lang = lang; self.version = version; self.kind = kind
         self.domains = domains.map { $0.lowercased() }.sorted()
         self.capabilities = capabilities; self.entry = entry; self.minHostAPI = minHostAPI
         self.types = types
         self.permissions = Self.normalized(permissions ?? (domains.isEmpty ? [] : [.network]))
-        self.author = author; self.homepage = homepage
+        self.author = author; self.homepage = homepage; self.engine = engine
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, lang, version, kind, domains, capabilities, entry, minHostAPI
-        case types, permissions, author, homepage
+        case types, permissions, author, homepage, engine
     }
 
     public init(from decoder: Decoder) throws {
@@ -55,7 +66,8 @@ public struct SourceManifest: Hashable, Codable, Sendable {
             types: try c.decodeIfPresent([ExtensionType].self, forKey: .types) ?? [.sourceProvider],
             permissions: try c.decodeIfPresent([ExtensionPermission].self, forKey: .permissions),
             author: try c.decodeIfPresent(String.self, forKey: .author),
-            homepage: try c.decodeIfPresent(String.self, forKey: .homepage))
+            homepage: try c.decodeIfPresent(String.self, forKey: .homepage),
+            engine: try c.decodeIfPresent(SourceEngine.self, forKey: .engine) ?? .native)
     }
 
     private static func normalized(_ p: [ExtensionPermission]) -> [ExtensionPermission] {
@@ -84,7 +96,12 @@ public struct SourceManifest: Hashable, Codable, Sendable {
             issues.append("domains are declared but the network permission is not requested")
         }
         for d in domains {
+            if d == "*" && engine != .native { continue }     // any public https host; IPs and local names stay blocked
             if let problem = Self.domainProblem(d) { issues.append(problem) }
+        }
+        if engine != .native {
+            if types != [.sourceProvider] { issues.append("compatibility extensions can only be source providers") }
+            if Set(permissions) != [.network] { issues.append("compatibility extensions may only request network access") }
         }
         return issues
     }

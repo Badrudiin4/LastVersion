@@ -128,7 +128,9 @@ public struct PermissionPolicy: Sendable {
     public static func matches(host: String, patterns: [String]) -> Bool {
         let h = host.lowercased()
         for pattern in patterns {
-            if pattern.hasPrefix("*.") {
+            if pattern == "*" {
+                if !isLocalOrLiteralIP(h) { return true }       // any public host, never IPs or local names
+            } else if pattern.hasPrefix("*.") {
                 let base = String(pattern.dropFirst(2))
                 if h == base || h.hasSuffix("." + base) { return true }
             } else if h == pattern {
@@ -136,5 +138,11 @@ public struct PermissionPolicy: Sendable {
             }
         }
         return false
+    }
+
+    static func isLocalOrLiteralIP(_ host: String) -> Bool {
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") || host.hasSuffix(".internal") { return true }
+        if host.contains(":") { return true }                               // IPv6 literal
+        return !host.isEmpty && host.allSatisfy { $0.isNumber || $0 == "." } // IPv4 literal
     }
 }

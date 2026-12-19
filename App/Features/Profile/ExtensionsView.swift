@@ -188,8 +188,10 @@ struct ExtensionsView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(e.name).font(.app(19, .medium)).lineLimit(1)
                     HStack(spacing: 6) {
-                        badge(e.lang.uppercased()); badge("v\(e.version)", tint: true); badge(e.kind.displayName)
-                        badge(key == nil ? "Unsigned" : "Signed", warning: key == nil)
+                        badge(e.lang.uppercased())
+                        if e.engine == .mangayomi { badge("Mangayomi", tint: true) } else { badge("v\(e.version)", tint: true) }
+                        if e.sha256 == nil { badge("No checksum", warning: true) }
+                        else { badge(key == nil ? "Unsigned" : "Signed", warning: key == nil) }
                     }
                 }
                 Spacer(minLength: 6)
@@ -204,9 +206,13 @@ struct ExtensionsView: View {
                 }
                 .disabled(busy || (installedVersion.map { $0 >= e.version } ?? false))
             }
-            if let domains = e.domains, !domains.isEmpty {
+            if e.engine == .mangayomi {
+                Text("Contacts: any public website. This format can't list its sites in advance.")
+                    .font(.app(12)).foregroundStyle(Theme.textSecondary)
+            } else if let domains = e.domains, !domains.isEmpty {
                 Text("Contacts: " + domains.joined(separator: ", ")).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(2)
             }
+            if let notes = e.notes { Text(notes).font(.app(12)).foregroundStyle(.orange) }
             if let err = installError[e.id] { Text(err).font(.app(13)).foregroundStyle(.red) }
         }
         .padding(18).glassCard(corner: 30)
@@ -358,10 +364,16 @@ struct PermissionReviewSheet: View {
                 }
 
                 if !m.domains.isEmpty {
+                    let any = m.domains.contains("*")
                     SettingsCard("Websites it can contact",
-                                 footer: "Requests to any other address are blocked, including redirects.") {
-                        ForEach(m.domains, id: \.self) { Text($0).font(.app(15, .medium)) }
+                                 footer: any ? "This extension format can't list its sites in advance, so it may contact any public website. Addresses on your local network and raw IP addresses are always blocked."
+                                             : "Requests to any other address are blocked, including redirects.") {
+                        ForEach(m.domains, id: \.self) { Text($0 == "*" ? "Any public website" : $0).font(.app(15, .medium)) }
                     }
+                }
+                if m.engine == .mangayomi {
+                    Text("This is a third-party Mangayomi source. It was downloaded without a checksum, so only install it from a repository you trust.")
+                        .font(.app(13)).foregroundStyle(.orange)
                 }
 
                 Text("This extension's code runs inside the app, isolated from your library and files except through the permissions above. Only continue if you trust where it came from.")

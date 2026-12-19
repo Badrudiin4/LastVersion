@@ -23,6 +23,18 @@ final class HTMLArena {
         return ids
     }
 
+    func outer(_ id: Int) -> String { (try? nodes[id]?.outerHtml()) ?? "" }
+
+    func parent(_ id: Int) -> Int {
+        guard let p = nodes[id]?.parent() else { return 0 }
+        return store(p)
+    }
+
+    func children(_ id: Int) -> [Int] {
+        guard let element = nodes[id] else { return [] }
+        return element.children().array().map { store($0) }
+    }
+
     func text(_ id: Int) -> String { (try? nodes[id]?.text()) ?? "" }
     func html(_ id: Int) -> String { (try? nodes[id]?.html()) ?? "" }
 
