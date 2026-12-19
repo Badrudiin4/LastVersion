@@ -46,6 +46,10 @@ public struct RepoInfo: Identifiable, Hashable, Sendable {
     public var name: String
     /// SHA-256 of the repository's Ed25519 signing key, pinned the first time a signed package is installed.
     public var keyFingerprint: String? = nil
+
+    public init(url: String, name: String, keyFingerprint: String? = nil) {
+        self.url = url; self.name = name; self.keyFingerprint = keyFingerprint
+    }
 }
 
 // MARK: - Stats
