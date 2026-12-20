@@ -390,7 +390,7 @@ final class DownloadTests: XCTestCase {
     private func setup() async throws -> (Env, DownloadManager, ItemKey, ItemKey, ItemKey) {
         let env = try Env()
         env.http.route("https://example.com/s/1", text: """
-            <h1>First</h1><ul class="chapters"><li><a href="/ch/2">Chapter 2</a></li><li><a href="/ch/1">Chapter 1</a></li></ul>
+            <h1>First</h1><p class="summary">S</p><ul class="chapters"><li><a href="/ch/2">Chapter 2</a></li><li><a href="/ch/1">Chapter 1</a></li></ul>
             """)
         for n in ["1", "2"] {
             env.http.route("https://example.com/ch/\(n)", text: """
