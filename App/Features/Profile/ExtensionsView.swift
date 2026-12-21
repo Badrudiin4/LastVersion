@@ -20,6 +20,7 @@ struct ExtensionsView: View {
     @State private var installing: Set<String> = []
     @State private var installError: [String: String] = [:]
     @State private var query = ""
+    @AppStorage("extensions.showAdult") private var showAdult = false
 
     private var inSection: [InstalledSource] { sources.filter { $0.section == section } }
 
@@ -107,23 +108,36 @@ struct ExtensionsView: View {
                 HStack(spacing: 6) { ForEach(src.manifest.types, id: \.self) { badge($0.title) } }
             }
             HStack(spacing: 10) {
-                Menu {
-                    Picker("Library section", selection: Binding(
-                        get: { src.section }, set: { new in Task { await move(src, to: new) } })) {
-                        Text("Manga").tag(SourceKind.manga)
-                        Text("Comics").tag(SourceKind.comic)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Menu {
+                            Picker("Library section", selection: Binding(
+                                get: { src.section }, set: { new in Task { await move(src, to: new) } })) {
+                                Text("Manga").tag(SourceKind.manga)
+                                Text("Comics").tag(SourceKind.comic)
+                            }
+                        } label: {
+                            Label("Section: \(src.section.displayName)", systemImage: "square.grid.2x2")
+                                .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
+                                .background(Color.white.opacity(0.07), in: Capsule())
+                        }
+                        Menu {
+                            Toggle("Show in For you", isOn: Binding(
+                                get: { app.scope.inBrowse(src.id) }, set: { app.scope.setBrowse(src.id, $0) }))
+                            Toggle("Include in search", isOn: Binding(
+                                get: { app.scope.inSearch(src.id) }, set: { app.scope.setSearch(src.id, $0) }))
+                        } label: {
+                            Label("Show in…", systemImage: "line.3.horizontal.decrease.circle")
+                                .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
+                                .background(Color.white.opacity(0.07), in: Capsule())
+                        }
+                        Button { reviewing = src } label: {
+                            Label("Permissions", systemImage: "lock.shield")
+                                .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
+                                .background(Color.white.opacity(0.07), in: Capsule())
+                        }
                     }
-                } label: {
-                    Label("Section: \(src.section.displayName)", systemImage: "square.grid.2x2")
-                        .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
-                        .background(Color.white.opacity(0.07), in: Capsule())
                 }
-                Button { reviewing = src } label: {
-                    Label("Permissions", systemImage: "lock.shield")
-                        .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
-                        .background(Color.white.opacity(0.07), in: Capsule())
-                }
-                Spacer(minLength: 0)
                 Menu {
                     Button("Remove", systemImage: "trash", role: .destructive) { Task { await remove(src) } }
                 } label: {
@@ -164,6 +178,7 @@ struct ExtensionsView: View {
         }
         .font(.app(17)).padding(.horizontal, 20).frame(height: 54).glassCard(corner: 27)
 
+        ToggleRow(title: "Show adult sources", isOn: $showAdult).padding(.horizontal, 6)
         ForEach(listings.filter { $0.error != nil }) { l in
             Text("\(l.repo.name): \(l.error ?? "")").font(.app(13)).foregroundStyle(.orange)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -175,7 +190,9 @@ struct ExtensionsView: View {
             EmptyState(icon: "puzzlepiece.extension", title: "Nothing available",
                        message: "Your repositories don't list any extensions yet.")
         }
-        ForEach(availableItems, id: \.entry.id) { item in availableCard(item.entry, item.repo, item.key) }
+        ForEach(availableItems.filter { showAdult || !($0.entry.adult ?? false) }, id: \.entry.id) { item in
+            availableCard(item.entry, item.repo, item.key)
+        }
     }
 
     private func availableCard(_ e: IndexEntry, _ repo: RepoInfo, _ key: String?) -> some View {
@@ -189,7 +206,7 @@ struct ExtensionsView: View {
                     Text(e.name).font(.app(19, .medium)).lineLimit(1)
                     HStack(spacing: 6) {
                         badge(e.lang.uppercased())
-                        if e.engine == .mangayomi { badge("Mangayomi", tint: true) } else { badge("v\(e.version)", tint: true) }
+                        if e.engine == .paperback { badge("Paperback", tint: true) } else { badge("v\(e.version)", tint: true) }
                         if e.sha256 == nil { badge("No checksum", warning: true) }
                         else { badge(key == nil ? "Unsigned" : "Signed", warning: key == nil) }
                     }
@@ -206,7 +223,7 @@ struct ExtensionsView: View {
                 }
                 .disabled(busy || (installedVersion.map { $0 >= e.version } ?? false))
             }
-            if e.engine == .mangayomi {
+            if e.engine == .paperback {
                 Text("Contacts: any public website. This format can't list its sites in advance.")
                     .font(.app(12)).foregroundStyle(Theme.textSecondary)
             } else if let domains = e.domains, !domains.isEmpty {
@@ -239,7 +256,7 @@ struct ExtensionsView: View {
         }
         VStack(alignment: .leading, spacing: 12) {
             Text("Add repository").font(.app(18, .medium)).foregroundStyle(Theme.accent)
-            TextField("https://example.com/index.json", text: $repoURL)
+            TextField("https://…/index.json or a Paperback repo folder", text: $repoURL)
                 .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
                 .font(.app(16)).padding(.horizontal, 16).frame(height: 50)
                 .background(Color.white.opacity(0.06), in: Capsule())
@@ -307,13 +324,20 @@ struct ExtensionsView: View {
         await afterChange()
     }
 
+    /// Paperback repositories are folders containing `versioning.json`; accept the folder URL too.
+    private static func normalizedRepoURL(_ url: URL) -> String {
+        let text = url.absoluteString
+        if url.pathExtension.lowercased() == "json" { return text }
+        return (text.hasSuffix("/") ? text : text + "/") + "versioning.json"
+    }
+
     private func addRepo() async {
         let text = repoURL.trimmingCharacters(in: .whitespaces)
         guard let url = URL(string: text), url.scheme == "https", url.host != nil else {
             repoError = "Enter a valid https:// URL."; return
         }
         repoError = nil
-        try? await app.db.addRepo(url: text, name: url.host ?? text)
+        try? await app.db.addRepo(url: Self.normalizedRepoURL(url), name: url.host ?? text)
         repoURL = ""
         await reload()
     }
@@ -371,8 +395,8 @@ struct PermissionReviewSheet: View {
                         ForEach(m.domains, id: \.self) { Text($0 == "*" ? "Any public website" : $0).font(.app(15, .medium)) }
                     }
                 }
-                if m.engine == .mangayomi {
-                    Text("This is a third-party Mangayomi source. It was downloaded without a checksum, so only install it from a repository you trust.")
+                if m.engine == .paperback {
+                    Text("This is a third-party Paperback source. It was downloaded without a checksum, so only install it from a repository you trust.")
                         .font(.app(13)).foregroundStyle(.orange)
                 }
 

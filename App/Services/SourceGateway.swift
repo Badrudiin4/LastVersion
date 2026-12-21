@@ -16,8 +16,9 @@ struct Catalog: Sendable {
 
 /// The only way UI code talks to extensions and downloads.
 protocol SourceGateway: Sendable {
-    func catalog(kind: SourceKind) async throws -> Catalog
-    func search(kind: SourceKind, query: String) async throws -> [Manga]
+    /// `sources` limits the request to those source ids (nil = every enabled source in the section).
+    func catalog(kind: SourceKind, sources: Set<SourceID>?) async throws -> Catalog
+    func search(kind: SourceKind, query: String, sources: Set<SourceID>?) async throws -> [Manga]
     func details(of key: ItemKey) async throws -> (manga: Manga, chapters: [Chapter])
     func pages(of chapter: ItemKey) async throws -> [Page]
     /// nil = blocked (unknown source, non-https, or a host the extension never declared).

@@ -29,6 +29,7 @@ private struct JSDetails: Decodable {
     /// Script-driven (Mangayomi) sources return their chapters together with the details.
     var chapters: [JSChapter]?
 }
+private struct JSHomeSection: Decodable { var title: String; var items: [JSSeries]; var hasNext: Bool? }
 private struct JSChapter: Decodable { var url: String; var name: String; var number: Double?; var scanlator: String?; var dateUpload: Double? }
 private struct JSPageEntry: Decodable { var url: String; var headers: [String: String]? }
 
@@ -79,16 +80,21 @@ public actor SourceRuntime {
 
     // MARK: Public operations
 
-    public func catalog(section: SourceKind) async throws -> CatalogData {
-        let sources = try await usableSources(in: section)
+    public func catalog(section: SourceKind, sources only: Set<SourceID>? = nil) async throws -> CatalogData {
+        var sources = try await usableSources(in: section)
+        if let only { sources = sources.filter { only.contains($0.id) } }
         guard !sources.isEmpty else { throw SourceError.notEnabled }
 
-        struct Part { var name: String; var popular: SeriesListing?; var latest: SeriesListing?; var error: String? }
+        struct Part { var name: String; var popular: SeriesListing?; var latest: SeriesListing?; var error: String?; var home: [CatalogSectionData] = [] }
         var parts: [Part] = []
         await withTaskGroup(of: Part.self) { group in
             for installed in sources {
                 group.addTask {
                     do {
+                        if installed.manifest.engine == .paperback {
+                            let home = try await self.homeSections(installed.id)
+                            return Part(name: installed.manifest.name, popular: nil, latest: nil, error: nil, home: home)
+                        }
                         let popular = try await self.listing(installed.id, page: 1, latest: false)
                         let latest = try? await self.listing(installed.id, page: 1, latest: true)
                         return Part(name: installed.manifest.name, popular: popular, latest: latest, error: nil)
@@ -112,14 +118,22 @@ public actor SourceRuntime {
                 sections.append(CatalogSectionData(title: multiple ? "Latest · \(part.name)" : "Latest", items: Array(l.items.prefix(20))))
             }
         }
+        for part in parts {
+            for sec in part.home where !sec.items.isEmpty {
+                sections.append(CatalogSectionData(title: multiple ? "\(sec.title) · \(part.name)" : sec.title,
+                                                   items: Array(sec.items.prefix(20))))
+            }
+        }
         let warnings = parts.compactMap(\.error)
         if sections.isEmpty, let first = warnings.first { throw SourceError.runtime(first) }
-        let featured = parts.compactMap { $0.popular?.items }.first.map { Array($0.prefix(6)) } ?? []
+        let featured = parts.compactMap { $0.popular?.items }.first.map { Array($0.prefix(6)) }
+            ?? parts.compactMap { $0.home.first?.items }.first.map { Array($0.prefix(6)) } ?? []
         return CatalogData(featured: featured, sections: sections, warnings: warnings)
     }
 
-    public func search(section: SourceKind, query: String) async throws -> [Manga] {
-        let sources = try await usableSources(in: section)
+    public func search(section: SourceKind, query: String, sources only: Set<SourceID>? = nil) async throws -> [Manga] {
+        var sources = try await usableSources(in: section)
+        if let only { sources = sources.filter { only.contains($0.id) } }
         guard !sources.isEmpty else { throw SourceError.notEnabled }
         var results: [(String, [Manga])] = []
         var firstError: Error?
@@ -149,7 +163,7 @@ public actor SourceRuntime {
             let d: JSDetails
             let rawChapters: [JSChapter]
             let base: URL
-            if installed.manifest.engine == .mangayomi {
+            if installed.manifest.engine == .paperback {
                 d = try await self.asyncCall(source, "details", [key.url], as: JSDetails.self)
                 rawChapters = d.chapters ?? []
                 base = Self.baseURL(installed)
@@ -186,7 +200,7 @@ public actor SourceRuntime {
         try await perform(chapter.sourceId) { installed, source in
             let raw: [JSPageEntry]
             let base: URL
-            if installed.manifest.engine == .mangayomi {
+            if installed.manifest.engine == .paperback {
                 raw = try await self.asyncCall(source, "pages", [chapter.url], as: [JSPageEntry].self)
                 base = Self.baseURL(installed)
             } else {
@@ -207,7 +221,7 @@ public actor SourceRuntime {
 
     private func listing(_ id: SourceID, page: Int, latest: Bool) async throws -> SeriesListing {
         try await perform(id) { installed, source in
-            if installed.manifest.engine == .mangayomi {
+            if installed.manifest.engine == .paperback {
                 let raw = try await self.asyncCall(source, latest ? "latest" : "popular", [page], as: JSSeriesPage.self)
                 return Self.map(raw, sourceId: id, base: Self.baseURL(installed))
             }
@@ -221,9 +235,21 @@ public actor SourceRuntime {
         }
     }
 
+    /// Paperback sources describe their own home page as a list of sections (Popular, Latest, ...).
+    private func homeSections(_ id: SourceID) async throws -> [CatalogSectionData] {
+        try await perform(id) { installed, source in
+            let raw = try await self.asyncCall(source, "home", [], as: [JSHomeSection].self)
+            let base = Self.baseURL(installed)
+            return raw.map { sec in
+                let listing = Self.map(JSSeriesPage(items: sec.items, hasNext: sec.hasNext), sourceId: id, base: base)
+                return CatalogSectionData(title: sec.title, items: listing.items)
+            }
+        }
+    }
+
     private func searchListing(_ id: SourceID, query: String) async throws -> SeriesListing {
         try await perform(id) { installed, source in
-            if installed.manifest.engine == .mangayomi {
+            if installed.manifest.engine == .paperback {
                 let raw = try await self.asyncCall(source, "search", [query, 1], as: JSSeriesPage.self)
                 return Self.map(raw, sourceId: id, base: Self.baseURL(installed))
             }
@@ -298,9 +324,14 @@ public actor SourceRuntime {
         try await source.boot(script: package.script, timeout: config.callTimeout)
 
         var headers: [String: String] = [:]
-        if try await source.has("imageHeaders", timeout: config.callTimeout),
-           let raw = try? await source.call("imageHeaders", [], timeout: config.callTimeout),
-           let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
+        if installed.manifest.engine == .native {
+            if try await source.has("imageHeaders", timeout: config.callTimeout),
+               let raw = try? await source.call("imageHeaders", [], timeout: config.callTimeout),
+               let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
+                headers = decoded
+            }
+        } else if let raw = try? await source.callAsync("imageHeaders", [], timeout: config.callTimeout),
+                  let decoded = try? JSONDecoder().decode([String: String].self, from: raw) {
             headers = decoded
         }
         cache[installed.id] = Cached(source: source, sha: installed.packageSHA256)

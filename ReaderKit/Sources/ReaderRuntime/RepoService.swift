@@ -23,6 +23,9 @@ public struct IndexEntry: Codable, Sendable, Identifiable, Hashable {
     public var engine: SourceEngine? = nil
     public var notes: String? = nil
     public var homepage: String? = nil
+    /// The source's own identifier inside its bundle (Paperback `Sources[<id>]`).
+    public var sourceKey: String? = nil
+    public var adult: Bool? = nil
 }
 
 public struct RepoIndex: Codable, Sendable {
@@ -78,8 +81,8 @@ public final class RepoService: @unchecked Sendable {
         let index: RepoIndex
         if let own = try? JSONDecoder().decode(RepoIndex.self, from: result.data) {
             index = own
-        } else if let list = try? JSONDecoder().decode([MangayomiIndexEntry].self, from: result.data) {
-            index = Self.adapt(list, repoURL: url)
+        } else if let versioning = try? JSONDecoder().decode(PaperbackVersioning.self, from: result.data) {
+            index = Self.adapt(versioning, repoURL: url)
         } else {
             throw RepoError.badIndex("Not a recognised repository index.")
         }
@@ -87,40 +90,39 @@ public final class RepoService: @unchecked Sendable {
         return index
     }
 
-    // MARK: Mangayomi-format indexes
+    // MARK: Paperback-format repositories (`versioning.json`)
 
-    private struct MangayomiIndexEntry: Decodable {
-        var name: String
-        var id: Int
-        var baseUrl: String?
-        var lang: String?
-        var version: String?
-        var itemType: Int?
-        var sourceCodeUrl: String?
-        var sourceCodeLanguage: Int?
-        var hasCloudflare: Bool?
-        var isNsfw: Bool?
-    }
-
-    /// Keeps only what this app can run: manga sources written in JavaScript. Dart sources, anime and
-    /// novels are skipped.
-    private static func adapt(_ list: [MangayomiIndexEntry], repoURL: URL) -> RepoIndex {
-        let entries: [IndexEntry] = list.compactMap { m in
-            guard m.itemType == 0, m.sourceCodeLanguage == 1, let code = m.sourceCodeUrl else { return nil }
-            var notes: [String] = []
-            if m.hasCloudflare == true { notes.append("May need a browser check (not supported).") }
-            if m.isNsfw == true { notes.append("Adult content.") }
-            return IndexEntry(id: "mangayomi.\(m.id)", name: m.name, lang: m.lang ?? "all", version: versionNumber(m.version),
-                              kind: .manga, types: nil, permissions: nil, domains: nil, author: nil, package: code,
-                              sha256: nil, signature: nil, engine: .mangayomi,
-                              notes: notes.isEmpty ? nil : notes.joined(separator: " "), homepage: m.baseUrl)
+    private struct PaperbackVersioning: Decodable {
+        struct Tag: Decodable { var text: String }
+        struct Entry: Decodable {
+            var id: String
+            var name: String
+            var version: String?
+            var author: String?
+            var contentRating: String?
+            var websiteBaseURL: String?
+            var tags: [Tag]?
         }
-        let parts = repoURL.pathComponents.filter { $0 != "/" }
-        let name = parts.count >= 2 ? "\(parts[0])/\(parts[1])" : (repoURL.host ?? "Mangayomi repository")
-        return RepoIndex(name: name, signingKey: nil, extensions: entries)
+        var sources: [Entry]
     }
 
-    /// "0.1.4" becomes 1004 so that newer versions compare higher.
+    /// Each source lives at `<repo base>/<id>/source.js`, next to `versioning.json`.
+    private static func adapt(_ v: PaperbackVersioning, repoURL: URL) -> RepoIndex {
+        let entries: [IndexEntry] = v.sources.map { m in
+            let adult = (m.contentRating ?? "").uppercased() == "ADULT"
+            let multi = (m.tags ?? []).contains { $0.text.lowercased().contains("multi") }
+            return IndexEntry(id: "paperback.\(m.id.lowercased())", name: m.name, lang: multi ? "multi" : "en",
+                              version: versionNumber(m.version), kind: .manga, types: nil, permissions: nil,
+                              domains: nil, author: m.author, package: "\(m.id)/source.js", sha256: nil, signature: nil,
+                              engine: .paperback, notes: adult ? "Adult content." : nil, homepage: m.websiteBaseURL,
+                              sourceKey: m.id, adult: adult)
+        }
+        let parts = repoURL.pathComponents.filter { $0 != "/" && $0 != "versioning.json" }
+        let name = [repoURL.host, parts.first].compactMap { $0 }.joined(separator: "/")
+        return RepoIndex(name: name.isEmpty ? "Paperback repository" : name, signingKey: nil, extensions: entries)
+    }
+
+    /// "1.2.3" becomes 1_002_003 so that newer versions compare higher.
     static func versionNumber(_ text: String?) -> Int {
         let parts = (text ?? "0").split(separator: ".").map { Int($0) ?? 0 }
         return (parts.count > 0 ? parts[0] : 0) * 1_000_000 + (parts.count > 1 ? parts[1] : 0) * 1_000 + (parts.count > 2 ? parts[2] : 0)
@@ -148,7 +150,7 @@ public final class RepoService: @unchecked Sendable {
     /// Order matters: hash, then signature, then manifest checks, and only then does anything touch disk.
     @discardableResult
     public func install(_ entry: IndexEntry, from repo: RepoInfo, signingKey: String?) async throws -> InstallOutcome {
-        if entry.engine == .mangayomi { return try await installMangayomi(entry, from: repo) }
+        if entry.engine == .paperback { return try await installPaperback(entry, from: repo) }
         guard let indexURL = URL(string: repo.url), indexURL.scheme == "https",
               let packageURL = URL(string: entry.package, relativeTo: indexURL)?.absoluteURL,
               packageURL.scheme == "https" else { throw RepoError.notHTTPS }
@@ -182,22 +184,23 @@ public final class RepoService: @unchecked Sendable {
         return try await finish(package: package, data: data, hash: hash, repo: repo, signed: signed)
     }
 
-    /// Mangayomi-format sources are a single JavaScript file with no published checksum. The app wraps the
-    /// script in its own package, hashes THAT, and pins the hash: later tampering with the stored files is
-    /// detected, but the download itself rests on HTTPS alone (the UI says so).
-    private func installMangayomi(_ entry: IndexEntry, from repo: RepoInfo) async throws -> InstallOutcome {
+    /// Paperback sources are a single JavaScript bundle with no published checksum. The app wraps the bundle in
+    /// its own package, hashes THAT, and pins the hash: later tampering with the stored files is detected, but
+    /// the download itself rests on HTTPS alone (the UI says so).
+    private func installPaperback(_ entry: IndexEntry, from repo: RepoInfo) async throws -> InstallOutcome {
         guard let indexURL = URL(string: repo.url), indexURL.scheme == "https",
               let scriptURL = URL(string: entry.package, relativeTo: indexURL)?.absoluteURL,
               scriptURL.scheme == "https" else { throw RepoError.notHTTPS }
-        let download = try await http.send(HTTPRequestSpec(url: scriptURL), allowedHost: { _ in true }, maxBytes: 1_000_000)
+        let download = try await http.send(HTTPRequestSpec(url: scriptURL), allowedHost: { _ in true }, maxBytes: 3_000_000)
         guard (200..<300).contains(download.status) else { throw RepoError.http(download.status) }
         let script = String(decoding: download.data, as: UTF8.self)
-        guard script.contains("DefaultExtension"), script.contains("mangayomiSources") else {
-            throw RepoError.badPackage("This is not a Mangayomi JavaScript source.")
+        guard script.contains("Sources"), script.contains("getMangaDetails") else {
+            throw RepoError.badPackage("This is not a Paperback source bundle.")
         }
         let manifest = SourceManifest(id: entry.id, name: entry.name, lang: entry.lang, version: entry.version,
-                                      kind: entry.kind, domains: ["*"], types: [.sourceProvider], permissions: [.network],
-                                      author: entry.author, homepage: entry.homepage, engine: .mangayomi)
+                                      kind: entry.kind, domains: ["*"], capabilities: ["paperback-id:\(entry.sourceKey ?? entry.name)"],
+                                      types: [.sourceProvider], permissions: [.network],
+                                      author: entry.author, homepage: entry.homepage, engine: .paperback)
         let package = ExtensionPackage(manifest: manifest, script: script)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -224,6 +227,12 @@ public final class RepoService: @unchecked Sendable {
         }
         try files.commit(id: id)
         return InstallOutcome(signed: signed)
+    }
+
+    /// Removes package folders that no installed source refers to.
+    public func pruneOrphans() async {
+        let ids = Set(((try? await db.installedSources()) ?? []).map(\.id))
+        files.prune(keeping: ids)
     }
 
     public func uninstall(_ id: SourceID) async throws {

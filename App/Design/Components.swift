@@ -205,6 +205,7 @@ struct CoverCard: View {
     let manga: Manga
     var width: CGFloat = 150
     var badge: Int = 0
+    var caption: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -220,6 +221,7 @@ struct CoverCard: View {
                 }
             Text(manga.title).font(.app(15, .medium)).lineLimit(2).multilineTextAlignment(.leading)
                 .frame(width: width, alignment: .leading)
+            if let caption { Text(caption).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(1).frame(width: width, alignment: .leading) }
             if let rating = manga.rating { RatingChip(score: rating) }
         }
         .padding(10)

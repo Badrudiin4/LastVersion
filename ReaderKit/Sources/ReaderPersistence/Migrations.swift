@@ -142,6 +142,11 @@ extension AppDatabase {
             """)
         }
 
+        m.registerMigration("v3_drop_mangayomi_sources") { db in
+            // Mangayomi support was removed; its sources (and their series, chapters, progress, downloads) go with them.
+            try db.execute(sql: "DELETE FROM source WHERE manifestJSON LIKE '%\"engine\":\"mangayomi\"%'")
+        }
+
         // Future schema changes: m.registerMigration("v2_...") { db in ... }
         return m
     }

@@ -59,10 +59,16 @@ final class JSSource: @unchecked Sendable {
     func boot(script: String, timeout: TimeInterval) async throws {
         try await run(timeout: timeout) {
             try self.evaluate(Self.prelude, name: "prelude.js")
-            if self.manifest.engine == .mangayomi { try self.evaluate(MangayomiShim.before, name: "shim.js") }
+            let paperback = self.manifest.engine == .paperback
+            if paperback {
+                try self.evaluate(PaperbackCheerio.script, name: "cheerio.js")
+                try self.evaluate(PaperbackShim.before, name: "shim.js")
+            }
             try self.evaluate(script, name: "source.js")
-            if self.manifest.engine == .mangayomi {
-                try self.evaluate(MangayomiShim.after(sourceId: self.manifest.id), name: "shim-after.js")
+            if paperback {
+                let bundleId = self.manifest.capabilities.first { $0.hasPrefix("paperback-id:") }
+                    .map { String($0.dropFirst("paperback-id:".count)) } ?? ""
+                try self.evaluate(PaperbackShim.after(bundleId: bundleId), name: "shim-after.js")
             }
         }
     }

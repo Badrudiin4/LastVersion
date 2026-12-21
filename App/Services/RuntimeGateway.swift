@@ -6,15 +6,15 @@ struct RuntimeGateway: SourceGateway {
     let runtime: SourceRuntime
     let downloads: DownloadManager
 
-    func catalog(kind: SourceKind) async throws -> Catalog {
-        let data = try await runtime.catalog(section: kind)
+    func catalog(kind: SourceKind, sources: Set<SourceID>?) async throws -> Catalog {
+        let data = try await runtime.catalog(section: kind, sources: sources)
         return Catalog(featured: data.featured,
                        sections: data.sections.map { CatalogSection(title: $0.title, items: $0.items) },
                        warnings: data.warnings)
     }
 
-    func search(kind: SourceKind, query: String) async throws -> [Manga] {
-        try await runtime.search(section: kind, query: query)
+    func search(kind: SourceKind, query: String, sources: Set<SourceID>?) async throws -> [Manga] {
+        try await runtime.search(section: kind, query: query, sources: sources)
     }
 
     func details(of key: ItemKey) async throws -> (manga: Manga, chapters: [Chapter]) {

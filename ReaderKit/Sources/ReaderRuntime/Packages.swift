@@ -36,5 +36,13 @@ public struct ExtensionFiles: Sendable {
 
     func discardStaged(id: String) { try? FileManager.default.removeItem(at: stagingURL(id)) }
 
+    /// Deletes package folders that no installed source refers to (e.g. after removing an unsupported format).
+    public func prune(keeping ids: Set<String>) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+        for name in names where !ids.contains(name) && !name.hasPrefix(".") {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(name, isDirectory: true))
+        }
+    }
+
     public func remove(_ id: String) { try? FileManager.default.removeItem(at: directory(id)) }
 }

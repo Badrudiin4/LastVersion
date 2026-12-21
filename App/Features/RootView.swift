@@ -45,6 +45,7 @@ struct RootView: View {
         }
         .task {
             await refreshSourceCount()
+            await app.repos.pruneOrphans()
             await app.runtime.prepare()
             app.runtimeEpoch += 1
             await app.configureDownloads()

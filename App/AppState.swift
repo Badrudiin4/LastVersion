@@ -47,6 +47,7 @@ final class AppState {
     var pendingRepoURL: URL?
     let readerSettings = ReaderSettingsStore()
     let downloadSettings = DownloadSettingsStore()
+    let scope = SourceScopeStore()
     var downloadsPaused = false
     @ObservationIgnored private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
 

@@ -4,10 +4,10 @@ Reader ships with **no content and no source definitions**. Everything it can br
 that you install yourself. This document defines what an extension can be, what it can touch, and how the
 app contains it.
 
-> **Compatible formats.** Besides this app's own format, the app installs **Mangayomi JavaScript sources**
-> (`MProvider` / `Client` / `Document` API) from Mangayomi-format repository indexes. Mangayomi's Dart sources,
-> anime and novel sources are not offered, and **Aniyomi/Mihon extensions are Android code and cannot run on iOS**.
-> See "Mangayomi sources" below for how they are sandboxed.
+> **Compatible formats.** Besides this app's own format, the app installs **Paperback 0.8 source bundles**
+> from Paperback repositories (a folder containing `versioning.json`). Paperback's newer 0.9 alpha API is not
+> supported, and **Aniyomi/Mihon extensions are Android code and cannot run on iOS**.
+> See "Paperback sources" below for how they are sandboxed.
 >
 > **Status.** The contract (`reader-extension.d.ts`), manifest validation, the permission policy, approval
 > storage and the approval UI exist today and are unit-tested. The JavaScriptCore runtime that executes
@@ -67,23 +67,23 @@ wildcard domains before approving.)
 - You can revoke at any time; that disables the source.
 - Moving a source between library sections (Manga / Comics) never changes its permissions.
 
-## Mangayomi sources
+## Paperback sources
 
-Add any Mangayomi-format `index.json` as a repository. Only entries that are JavaScript manga sources are listed.
+Add a Paperback repository's folder URL (or its `versioning.json`) on the Repos tab. Each entry is a compiled
+JavaScript bundle at `<repo>/<id>/source.js`.
 
-- The source's script runs in the same sandbox as any other extension, on top of a small compatibility layer
-  (`Client`, `Document`, `SharedPreferences`, `MProvider`) that the app implements. Source preferences use
-  the defaults the source declares; user-edited preferences are not stored yet.
+- The bundle runs in the same sandbox as any other extension, on top of a host layer the app implements:
+  the `App.create*` factories, a request manager that goes through the app's network layer, an in-memory state
+  manager, and a bundled copy of cheerio (MIT). Source settings use the defaults the source declares.
 - Such sources fetch from sites nobody can list in advance, so they are approved as **"any public website"**:
   every request still goes through the app's network layer (https only, redirects re-checked, size and rate
   limits). **IP addresses, `localhost` and local-network names are always blocked.** They can request nothing
   but network access.
-- Mangayomi indexes publish **no checksum**. The app downloads the script over HTTPS, wraps it in its own
-  package, and pins that package's hash, so later tampering with the stored files is detected, but the
-  download itself is only as trustworthy as the repository. The Available list marks these entries
-  "No checksum".
-- Not supported: XPath, PUT/DELETE/PATCH, browser/WebView challenges (sources that need one report an error),
-  and the crypto helper some sources call.
+- Repositories publish **no checksum**. The app downloads the bundle over HTTPS, wraps it in its own package,
+  and pins that package's hash, so later tampering with the stored files is detected, but the download itself is
+  only as trustworthy as the repository. The Available list marks these entries "No checksum". Adult-rated
+  sources are hidden unless you switch "Show adult sources" on.
+- Not supported: settings screens, PUT/DELETE requests, browser/WebView challenges (such sources report an error).
 
 ## Library sections
 

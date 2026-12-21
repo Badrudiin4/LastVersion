@@ -35,35 +35,47 @@ struct HistoryCard: View {
     }
 }
 
+/// The For you page: pick Manga or Comics, pick which source(s) feed it, and continue where you left off.
 struct HomeView: View {
     @Environment(AppState.self) private var app
+    @AppStorage("home.kind") private var kindRaw = SourceKind.manga.rawValue
+    @State private var model = BrowseViewModel()
     @State private var history: [HistoryEntry] = []
-    @State private var loaded = false
+
+    private var kind: SourceKind { SourceKind(rawValue: kindRaw) ?? .manga }
+    private var loadKey: String {
+        "\(kindRaw)|\(app.scope.selected(kind) ?? "all")|\(app.scope.version)|\(app.runtimeEpoch)"
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 22) {
-                    ScreenHeader(title: "Home", subtitle: greeting())
-                    if history.isEmpty && loaded {
-                        EmptyState(icon: "book", title: "Nothing here yet",
-                                   message: "Chapters you start reading will show up here so you can jump back in.",
-                                   actionTitle: "Browse manga") { app.tab = .manga }
-                    } else {
-                        if !history.isEmpty { SectionTitle(text: "Continue reading") }
-                        ForEach(history.prefix(8), id: \.manga.key) { entry in
+                    ScreenHeader(title: "For you", subtitle: greeting()) { SearchLinkButton(kind: kind) }
+                    PillSelector(items: [PillItem(id: SourceKind.manga, title: "Manga", icon: "book.closed"),
+                                         PillItem(id: SourceKind.comic, title: "Comics", icon: "text.bubble")],
+                                 selection: Binding(get: { kind }, set: { kindRaw = $0.rawValue }))
+                    SourceScopeChips(sources: model.sources, selected: app.scope.selected(kind)) {
+                        app.scope.select($0, for: kind)
+                    }
+                    if !history.isEmpty {
+                        SectionTitle(text: "Continue reading")
+                        ForEach(history.prefix(3), id: \.manga.key) { entry in
                             NavigationLink(value: entry.manga) { HistoryCard(entry: entry) }.buttonStyle(.plain)
                         }
                     }
+                    CatalogContent(kind: kind, model: model, showHero: false)
                 }
                 .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 130)
             }
+            .refreshable { await model.load(kind: kind, app: app) }
             .appScreen()
             .mangaDestination()
+            .searchRouteDestination()
         }
-        .task {
-            history = (try? await app.db.readingHistory(limit: 8)) ?? []
-            loaded = true
+        .task(id: loadKey) {
+            await model.load(kind: kind, app: app)
+            history = (try? await app.db.readingHistory(kind: kind, limit: 6)) ?? []
         }
     }
 }

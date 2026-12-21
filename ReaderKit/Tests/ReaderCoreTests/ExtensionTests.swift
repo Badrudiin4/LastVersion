@@ -124,19 +124,19 @@ final class ChapterListTests: XCTestCase {
 
 final class CompatibilityEngineTests: XCTestCase {
     func testWildcardDomainOnlyForCompatibilityEngines() {
-        let compat = SourceManifest(id: "mangayomi.1", name: "M", lang: "en", version: 1, kind: .manga,
-                                    domains: ["*"], types: [.sourceProvider], permissions: [.network], engine: .mangayomi)
+        let compat = SourceManifest(id: "paperback.a", name: "M", lang: "en", version: 1, kind: .manga,
+                                    domains: ["*"], types: [.sourceProvider], permissions: [.network], engine: .paperback)
         XCTAssertTrue(compat.validate().isEmpty, "\(compat.validate())")
         let native = SourceManifest(id: "x", name: "X", lang: "en", version: 1, kind: .manga, domains: ["*"])
         XCTAssertFalse(native.validate().isEmpty)
-        let sneaky = SourceManifest(id: "mangayomi.2", name: "M", lang: "en", version: 1, kind: .manga, domains: ["*"],
-                                    types: [.sourceProvider, .authSync], permissions: [.network, .credentials], engine: .mangayomi)
+        let sneaky = SourceManifest(id: "paperback.b", name: "M", lang: "en", version: 1, kind: .manga, domains: ["*"],
+                                    types: [.sourceProvider, .authSync], permissions: [.network, .credentials], engine: .paperback)
         XCTAssertFalse(sneaky.validate().isEmpty, "compatibility engines may only be network source providers")
     }
 
     func testWildcardPolicyBlocksLocalAndLiteralAddresses() {
-        let m = SourceManifest(id: "mangayomi.1", name: "M", lang: "en", version: 1, kind: .manga, domains: ["*"],
-                               types: [.sourceProvider], permissions: [.network], engine: .mangayomi)
+        let m = SourceManifest(id: "paperback.a", name: "M", lang: "en", version: 1, kind: .manga, domains: ["*"],
+                               types: [.sourceProvider], permissions: [.network], engine: .paperback)
         let p = PermissionPolicy(manifest: m, granted: [.network])
         XCTAssertTrue(p.allowsNetwork(to: "cdn.somewhere.example"))
         for bad in ["127.0.0.1", "192.168.0.5", "10.0.0.1", "localhost", "printer.local", "[::1]", "::1"] {

@@ -4,9 +4,10 @@ import Foundation
 public enum SourceEngine: String, Codable, Sendable {
     /// This app's own contract (`docs/reader-extension.d.ts`): request/parse pairs, sites declared up front.
     case native
-    /// Sources written for Mangayomi's JavaScript API, run through a compatibility layer. They fetch
-    /// from sites nobody can list in advance, so they may declare `"*"` (any public https host).
-    case mangayomi
+    /// Paperback 0.8 source bundles (`App.create*` factories, cheerio, a request manager), run through a
+    /// compatibility layer. They fetch from sites nobody can list in advance, so they may declare `"*"`
+    /// (any public https host).
+    case paperback
 }
 
 /// `manifest.json` inside an extension package. Declarative only; contains no code.

@@ -333,8 +333,18 @@ struct ChapterRowView: View {
             }
             Spacer(minLength: 8)
             if let state = row.downloadState {
-                Image(systemName: state == .done ? "arrow.down.circle.fill" : "clock")
-                    .foregroundStyle(state == .done ? Theme.accent : Theme.textSecondary)
+                switch state {
+                case .done:
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(Theme.accent)
+                case .running:
+                    ProgressView().controlSize(.small).tint(Theme.accent)     // spinning: actively downloading
+                case .queued:
+                    Image(systemName: "clock").foregroundStyle(Theme.textSecondary)   // waiting its turn
+                case .paused:
+                    Image(systemName: "pause.circle").foregroundStyle(Theme.textSecondary)
+                case .failed:
+                    Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                }
             }
             if row.isRead { Image(systemName: "checkmark").font(.system(size: 14, weight: .bold)).foregroundStyle(Theme.textSecondary) }
         }
