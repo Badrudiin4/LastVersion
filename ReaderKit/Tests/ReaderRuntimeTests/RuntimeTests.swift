@@ -351,8 +351,8 @@ final class PaperbackTests: XCTestCase {
         XCTAssertEqual(first.items.map(\.title), ["One", "Two"])
         XCTAssertEqual(first.items.map { $0.coverURL?.absoluteString }, ["https://demo.test/c/1.jpg", "https://cdn.other.test/2.jpg"])
 
-        let scoped = try await env.runtime.catalog(section: .manga, sources: ["nothing.here"])
-        _ = scoped
+        do { _ = try await env.runtime.catalog(section: .manga, sources: ["nothing.here"]); XCTFail("an unknown source matches nothing") }
+        catch { XCTAssertEqual(error as? SourceError, .notEnabled) }
     }
 
     func testSearchDetailsPagesAndImageHeaders() async throws {
@@ -363,8 +363,8 @@ final class PaperbackTests: XCTestCase {
 
         let found = try await env.runtime.search(section: .manga, query: "x men")
         XCTAssertEqual(found.map(\.title), ["Found"])
-        let none = try await env.runtime.search(section: .manga, query: "x men", sources: ["other.source"])
-        XCTAssertTrue(none.isEmpty, "scoping to another source skips this one")
+        do { _ = try await env.runtime.search(section: .manga, query: "x men", sources: ["other.source"]); XCTFail("scoped away from this source") }
+        catch { XCTAssertEqual(error as? SourceError, .notEnabled, "scoping to another source skips this one") }
 
         let key = ItemKey(sourceId: "paperback.demo", url: "/m/1")
         try await env.db.upsertManga(Manga(key: key, title: "One"))
