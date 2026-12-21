@@ -7,6 +7,8 @@ actor ImageLoader {
     static let shared = ImageLoader()
     private let cache = NSCache<NSURL, UIImage>()
 
+    func clearMemory() { cache.removeAllObjects() }
+
     func image(for request: URLRequest) async -> UIImage? {
         guard let url = request.url else { return nil }
         if let hit = cache.object(forKey: url as NSURL) { return hit }

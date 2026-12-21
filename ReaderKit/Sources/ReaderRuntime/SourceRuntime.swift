@@ -292,6 +292,73 @@ public actor SourceRuntime {
         } catch SourceError.timeout {
             noteTimeout(id)
             throw SourceError.timeout
+        } catch let error as SourceError {
+            if let url = Self.challengeURL(for: error, installed: installed) {
+                VerificationStore.shared.noteChallenge(sourceId: id, url: url)
+                throw SourceError.challengeRequired(url)
+            }
+            throw error
+        }
+    }
+
+    /// The page the person must open to pass a browser check, when `error` means "blocked by one".
+    /// Covers our own detection, the marker carried across the script bridge, and the text Paperback sources
+    /// throw themselves ("CLOUDFLARE BYPASS ERROR ...").
+    private static func challengeURL(for error: SourceError, installed: InstalledSource) -> URL? {
+        switch error {
+        case .challengeRequired(let url):
+            return url
+        case .runtime(let message), .network(let message), .parse(let message):
+            if let url = JSChallenge.url(in: message) { return url }
+            guard ChallengeDetector.looksLikeChallengeMessage(message) else { return nil }
+            let base = baseURL(installed)
+            return base.host == "invalid.invalid" ? nil : base
+        default:
+            return nil
+        }
+    }
+
+    // MARK: Verification
+
+    private struct JSBypass: Decodable { var url: String?; var headers: [String: String]? }
+
+    /// Where, and as which browser, the person should verify access to a source. Paperback sources can name
+    /// their own page and User-Agent (`getCloudflareBypassRequestAsync`); otherwise the page that was blocked,
+    /// or the site's home page, is used.
+    public func verificationTarget(for id: SourceID) async throws -> VerificationTarget {
+        let current = try await installed(id)
+        var url: URL? = VerificationStore.shared.pendingChallenges()[id]
+        var userAgent: String?
+
+        if current.manifest.engine == .paperback, current.enabled, !current.needsPermissionReview,
+           let source = try? await load(current),
+           (try? await source.has("bypass", timeout: config.callTimeout)) == true,
+           let raw = try? await source.callAsync("bypass", [], timeout: config.callTimeout),
+           let bypass = try? JSONDecoder().decode(JSBypass.self, from: raw) {
+            if let text = bypass.url, let candidate = URL(string: text), candidate.scheme == "https",
+               let host = candidate.host, current.policy.allowsNetwork(to: host) {
+                url = candidate
+            }
+            userAgent = bypass.headers?.first { $0.key.lowercased() == "user-agent" }?.value
+        }
+
+        let target = url ?? Self.baseURL(current)
+        guard target.scheme == "https", let host = target.host, host != "invalid.invalid" else {
+            throw SourceError.runtime("\(current.manifest.name) does not say which website to verify.")
+        }
+        let domain = VerificationStore.baseDomain(of: host)
+        let agent = userAgent?.nonEmpty
+            ?? VerificationStore.shared.session(forHost: host)?.userAgent
+            ?? URLSessionHTTPClient.userAgent
+        return VerificationTarget(url: target, userAgent: agent, domain: domain)
+    }
+
+    /// Drops everything cached for a source (its loaded script, cached pages and covers) and loads it again.
+    public func clearCache(for id: SourceID) async {
+        evict(id)
+        URLCache.shared.removeAllCachedResponses()
+        if let current = try? await installed(id), current.enabled, !current.needsPermissionReview {
+            _ = try? await load(current)
         }
     }
 
@@ -366,6 +433,10 @@ public actor SourceRuntime {
             "status": result.status, "url": result.url.absoluteString,
             "headers": result.headers, "text": String(decoding: result.data, as: UTF8.self),
         ]
+        if ChallengeDetector.isChallenge(status: result.status, headers: result.headers,
+                                         body: object["text"] as? String ?? "") {
+            throw SourceError.challengeRequired(result.url)
+        }
         if try await source.has("isChallenge", timeout: config.callTimeout) {
             let verdict = try await source.call("isChallenge", [object], timeout: config.callTimeout)
             if String(decoding: verdict, as: UTF8.self) == "true" { throw SourceError.challengeRequired(result.url) }
@@ -418,18 +489,13 @@ public actor SourceRuntime {
                 HTTPRequestSpec(url: url, method: method, headers: req.headers ?? [:], body: req.body.map { Data($0.utf8) }),
                 allowedHost: { policy.allowsNetwork(to: $0) }, maxBytes: maxBytes)
             let text = String(decoding: result.data, as: UTF8.self)
-            if result.status == 403 || result.status == 503, Self.looksLikeChallenge(text) {
+            if ChallengeDetector.isChallenge(status: result.status, headers: result.headers, body: text) {
                 throw SourceError.challengeRequired(result.url)
             }
             let object: [String: Any] = ["status": result.status, "url": result.url.absoluteString,
                                          "headers": result.headers, "text": text]
             return String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
         }
-    }
-
-    private static func looksLikeChallenge(_ body: String) -> Bool {
-        let head = body.prefix(4000).lowercased()
-        return head.contains("just a moment") || head.contains("cf-browser-verification") || head.contains("challenge-platform")
     }
 
     static func resolve(_ string: String?, base: URL) -> URL? {

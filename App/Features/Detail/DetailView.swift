@@ -41,7 +41,16 @@ struct DetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if let m = manga ?? seed { header(m) }
-                if let message { Text(message).font(.app(14)).foregroundStyle(Theme.textSecondary) }
+                if let message {
+                    Text(message).font(.app(14)).foregroundStyle(Theme.textSecondary)
+                    if app.challengedSources[key.sourceId] != nil {
+                        Button { app.beginVerification(sourceId: key.sourceId) } label: {
+                            Label("Verify access", systemImage: "checkmark.shield").font(.app(15, .semibold))
+                                .foregroundStyle(Theme.accentInk).padding(.horizontal, 18).frame(height: 42)
+                                .background(Theme.accent, in: Capsule())
+                        }
+                    }
+                }
                 resumeButton
                 chapterToolbar
                 chapterList
@@ -52,6 +61,9 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .safeAreaInset(edge: .bottom) { if selecting { selectionBar } }
         .task { await load() }
+        .onChange(of: app.verifyEpoch) { _, _ in
+            if message != nil { Task { await load() } }     // a browser check was just passed: try again
+        }
         .task {
             // keep the list's download icons live while chapters download
             do { for try await _ in app.db.observeDownloads() { await reloadRows() } } catch {}

@@ -54,6 +54,17 @@ final class AppState {
     /// Bumped whenever sources are (re)loaded so images that were blocked earlier get another chance.
     var runtimeEpoch = 0
 
+    /// Sources whose site is currently showing a browser check, and the page that was blocked.
+    var challengedSources: [SourceID: URL] = [:]
+    /// Bumped whenever a verified site is recorded or forgotten, so badges and status rows refresh.
+    var verificationVersion = 0
+    /// Bumped when the person finishes verifying a source, so screens that failed can try again.
+    var verifyEpoch = 0
+    /// Drives the verification sheet shown from the root view.
+    var verifyRequest: VerifyRequest?
+    var verifyError: String?
+    @ObservationIgnored private var verificationObserver: NSObjectProtocol?
+
     let db: AppDatabase
     let runtime: SourceRuntime
     let repos: RepoService
@@ -68,6 +79,42 @@ final class AppState {
         self.gateway = RuntimeGateway(runtime: runtime, downloads: downloads)
         self.incognito = UserDefaults.standard.bool(forKey: "incognito")
         self.downloadSettings.onChange = { settings in Task { await downloads.apply(settings) } }
+        self.challengedSources = VerificationStore.shared.pendingChallenges()
+        self.verificationObserver = NotificationCenter.default.addObserver(
+            forName: VerificationStore.didChange, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.challengedSources = VerificationStore.shared.pendingChallenges()
+            self.verificationVersion += 1
+        }
+    }
+}
+
+// MARK: Verification ("Verify access" for sites that show a browser check)
+
+extension AppState {
+    /// Works out where and as which browser to verify a source. Throws when the source names no website.
+    func makeVerifyRequest(sourceId: SourceID) async throws -> VerifyRequest {
+        guard let source = try await db.installedSources().first(where: { $0.id == sourceId }) else {
+            throw SourceError.notEnabled
+        }
+        let target = try await runtime.verificationTarget(for: sourceId)
+        return VerifyRequest(sourceId: sourceId, sourceName: source.manifest.name, target: target)
+    }
+
+    /// Opens the verification sheet from the root view (not for use inside another sheet or a full-screen cover).
+    func beginVerification(sourceId: SourceID) {
+        Task { @MainActor in
+            do { verifyRequest = try await makeVerifyRequest(sourceId: sourceId) }
+            catch { verifyError = error.localizedDescription }
+        }
+    }
+
+    /// Called when a verification sheet closes. On success, screens that were showing an error load again.
+    func verificationFinished(_ request: VerifyRequest, success: Bool) {
+        guard success else { return }
+        VerificationStore.shared.clearChallenge(sourceId: request.sourceId)
+        verifyEpoch += 1
+        runtimeEpoch += 1
     }
 }
 

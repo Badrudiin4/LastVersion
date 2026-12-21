@@ -22,6 +22,9 @@ public final class ImageGuard: @unchecked Sendable {
         request.setValue(URLSessionHTTPClient.userAgent, forHTTPHeaderField: "User-Agent")
         for (name, value) in entry.headers { request.setValue(value, forHTTPHeaderField: name) }
         for (name, value) in extra { request.setValue(value, forHTTPHeaderField: name) }
+        if let verified = VerificationStore.shared.userAgent(forHost: host) {
+            request.setValue(verified, forHTTPHeaderField: "User-Agent")   // must match the verified browser identity
+        }
         return request
     }
 }

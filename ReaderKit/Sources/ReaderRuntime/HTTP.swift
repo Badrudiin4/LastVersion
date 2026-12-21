@@ -32,7 +32,9 @@ public final class URLSessionHTTPClient: HTTPClient {
     public static let userAgent =
         "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-    public init() {}
+    private let verification: VerificationStore
+
+    public init(verification: VerificationStore = .shared) { self.verification = verification }
 
     public func send(_ request: HTTPRequestSpec,
                      allowedHost: @escaping @Sendable (String) -> Bool,
@@ -47,6 +49,12 @@ public final class URLSessionHTTPClient: HTTPClient {
         if urlRequest.value(forHTTPHeaderField: "User-Agent") == nil {
             urlRequest.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         }
+        // A site's clearance cookie only works for the browser identity that earned it, so once the person
+        // has verified a site, every request to it presents that exact User-Agent.
+        if let verified = verification.userAgent(forHost: host) {
+            urlRequest.setValue(verified, forHTTPHeaderField: "User-Agent")
+        }
+        Self.mergeStoredCookies(into: &urlRequest)
         let delegate = FetchDelegate(allowedHost: allowedHost, maxBytes: maxBytes)
         let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -54,6 +62,25 @@ public final class URLSessionHTTPClient: HTTPClient {
             delegate.continuation = continuation
             session.dataTask(with: urlRequest).resume()
         }
+    }
+}
+
+extension URLSessionHTTPClient {
+    /// When a script sets its own `Cookie` header, URLSession may skip the cookies the app has stored (the
+    /// verification cookie among them). Append the stored ones that the script did not set itself.
+    static func mergeStoredCookies(into request: inout URLRequest) {
+        guard let existing = request.value(forHTTPHeaderField: "Cookie"), !existing.isEmpty,
+              let url = request.url,
+              let stored = HTTPCookieStorage.shared.cookies(for: url), !stored.isEmpty else { return }
+        var names = Set(existing.split(separator: ";").compactMap { part -> String? in
+            part.split(separator: "=", maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) }
+        })
+        var parts = [existing.trimmingCharacters(in: CharacterSet(charactersIn: "; "))]
+        for cookie in stored where !names.contains(cookie.name) {
+            parts.append("\(cookie.name)=\(cookie.value)")
+            names.insert(cookie.name)
+        }
+        request.setValue(parts.joined(separator: "; "), forHTTPHeaderField: "Cookie")
     }
 }
 

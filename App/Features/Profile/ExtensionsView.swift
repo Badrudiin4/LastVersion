@@ -13,6 +13,9 @@ struct ExtensionsView: View {
     @State private var sources: [InstalledSource] = []
     @State private var repos: [RepoInfo] = []
     @State private var reviewing: InstalledSource?
+    @State private var settingsSource: InstalledSource?
+    @State private var verifying: VerifyRequest?
+    @State private var verifyNotice: String?
     @State private var repoURL = ""
     @State private var repoError: String?
     @State private var listings: [RepoListing] = []
@@ -65,6 +68,17 @@ struct ExtensionsView: View {
                 .presentationDetents([.large])
                 .presentationBackground(Theme.bgBase)
         }
+        .sheet(item: $settingsSource) { src in
+            SourceSettingsSheet(source: src)
+                .presentationDetents([.large])
+                .presentationCornerRadius(44)
+                .presentationBackground(Theme.bgBase)
+        }
+        .verificationSheet($verifying)
+        .alert("Couldn't open verification", isPresented: Binding(
+            get: { verifyNotice != nil }, set: { if !$0 { verifyNotice = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(verifyNotice ?? "") }
     }
 
     // MARK: Installed
@@ -91,8 +105,13 @@ struct ExtensionsView: View {
                     Text(src.manifest.name).font(.app(19, .medium)).lineLimit(1)
                     HStack(spacing: 6) {
                         badge(src.manifest.lang.uppercased())
-                        badge("v\(src.manifest.version)", tint: true)
+                        badge(src.manifest.displayVersion, tint: true)
                         if src.needsPermissionReview { badge("Review needed", warning: true) }
+                        switch verificationState(of: src) {
+                        case .verified: badge("Verified", tint: true)
+                        case .needed: badge("Needs verification", warning: true)
+                        case nil: EmptyView()
+                        }
                     }
                 }
                 Spacer(minLength: 6)
@@ -136,9 +155,24 @@ struct ExtensionsView: View {
                                 .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
                                 .background(Color.white.opacity(0.07), in: Capsule())
                         }
+                        if let state = verificationState(of: src) {
+                            Button { startVerification(src) } label: {
+                                Label(state == .verified ? "Re-verify" : "Verify", systemImage: "checkmark.shield")
+                                    .font(.app(14, .semibold))
+                                    .foregroundStyle(state == .verified ? Color.white : Theme.accentInk)
+                                    .padding(.horizontal, 14).frame(height: 38)
+                                    .background(state == .verified ? Color.white.opacity(0.07) : Theme.accent, in: Capsule())
+                            }
+                        }
+                        Button { settingsSource = src } label: {
+                            Label("Settings", systemImage: "gearshape")
+                                .font(.app(14, .medium)).padding(.horizontal, 14).frame(height: 38)
+                                .background(Color.white.opacity(0.07), in: Capsule())
+                        }
                     }
                 }
                 Menu {
+                    Button("Source Settings", systemImage: "gearshape") { settingsSource = src }
                     Button("Remove", systemImage: "trash", role: .destructive) { Task { await remove(src) } }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 38, height: 38).background(Color.white.opacity(0.07), in: Circle())
@@ -154,6 +188,27 @@ struct ExtensionsView: View {
             .foregroundStyle(warning ? Color.orange : (tint ? Theme.accent : .white.opacity(0.8)))
             .padding(.horizontal, 10).frame(height: 26)
             .background((warning ? Color.orange : tint ? Theme.accent : Color.white).opacity(0.14), in: Capsule())
+    }
+
+    // MARK: Verification
+
+    private enum VerificationState { case verified, needed }
+
+    /// nil = this source has never needed a browser check.
+    private func verificationState(of src: InstalledSource) -> VerificationState? {
+        _ = app.verificationVersion                      // re-render when a site is verified or forgotten
+        if let host = src.manifest.siteHost, case .verified = VerificationStore.shared.status(forHost: host) {
+            return .verified
+        }
+        if src.manifest.announcesVerification || app.challengedSources[src.id] != nil { return .needed }
+        return nil
+    }
+
+    private func startVerification(_ src: InstalledSource) {
+        Task {
+            do { verifying = try await app.makeVerifyRequest(sourceId: src.id) }
+            catch { verifyNotice = error.localizedDescription }
+        }
     }
 
     // MARK: Available
@@ -207,6 +262,7 @@ struct ExtensionsView: View {
                     HStack(spacing: 6) {
                         badge(e.lang.uppercased())
                         if e.engine == .paperback { badge("Paperback", tint: true) } else { badge("v\(e.version)", tint: true) }
+                        if e.needsVerification == true { badge("Needs verification", warning: true) }
                         if e.sha256 == nil { badge("No checksum", warning: true) }
                         else { badge(key == nil ? "Unsigned" : "Signed", warning: key == nil) }
                     }
@@ -324,20 +380,14 @@ struct ExtensionsView: View {
         await afterChange()
     }
 
-    /// Paperback repositories are folders containing `versioning.json`; accept the folder URL too.
-    private static func normalizedRepoURL(_ url: URL) -> String {
-        let text = url.absoluteString
-        if url.pathExtension.lowercased() == "json" { return text }
-        return (text.hasSuffix("/") ? text : text + "/") + "versioning.json"
-    }
-
     private func addRepo() async {
         let text = repoURL.trimmingCharacters(in: .whitespaces)
         guard let url = URL(string: text), url.scheme == "https", url.host != nil else {
             repoError = "Enter a valid https:// URL."; return
         }
         repoError = nil
-        try? await app.db.addRepo(url: Self.normalizedRepoURL(url), name: url.host ?? text)
+        let resolved = await app.repos.resolveRepositoryURL(url)
+        try? await app.db.addRepo(url: resolved, name: url.host ?? text)
         repoURL = ""
         await reload()
     }

@@ -7,7 +7,14 @@ import Foundation
 /// `before` runs ahead of the bundle. `after(bundleId:)` runs once the bundle has loaded: it instantiates the
 /// source and exposes the app's uniform async contract as `source`.
 enum PaperbackShim {
-    static let before = #"""
+    /// The shim runs ahead of the bundle. `getDefaultUserAgent()` returns the same User-Agent the app sends by default.
+    static var before: String {
+        let agent = (try? JSONSerialization.data(withJSONObject: [URLSessionHTTPClient.userAgent]))
+            .map { String(decoding: $0, as: UTF8.self) } ?? "[\"\"]"
+        return "var __defaultUA = \(agent)[0];\n" + beforeBody
+    }
+
+    private static let beforeBody = #"""
     (function (g) {
       var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
       if (typeof g.btoa !== "function") g.btoa = function (s) {
@@ -35,21 +42,43 @@ enum PaperbackShim {
       g.setTimeout = function (fn) { var a = Array.prototype.slice.call(arguments, 2); Promise.resolve().then(function () { fn.apply(null, a); }); return 0; };
       g.clearTimeout = function () {};
 
+      // ---- cookie store: what sources set by hand (the app's own cookie jar is applied by the network layer) ----
+      function createCookieStore() {
+        var jar = [];
+        return {
+          getAllCookies: function () { return jar.slice(); },
+          getCookie: function (name) { return jar.filter(function (c) { return c.name === name; })[0]; },
+          setCookie: function (c) {
+            if (!c || !c.name) return;
+            jar = jar.filter(function (x) { return x.name !== c.name; });
+            jar.push(c);
+          },
+          removeCookie: function (c) {
+            var name = (c && c.name) || c;
+            jar = jar.filter(function (x) { return x.name !== name; });
+          }
+        };
+      }
+
       // ---- request manager: interceptors -> host.fetch -> interceptors ----
       function createRequestManager(info) {
         info = info || {};
         var interceptor = info.interceptor;
+        var cookieStore = createCookieStore();
         return {
           interceptor: interceptor,
+          cookieStore: cookieStore,
           requestsPerSecond: info.requestsPerSecond,
           requestTimeout: info.requestTimeout,
+          getDefaultUserAgent: async function () { return __defaultUA; },
           schedule: async function (request, retryCount) {
             var req = Object.assign({}, request, { headers: Object.assign({}, request.headers || {}) });
             if (interceptor && interceptor.interceptRequest) req = (await interceptor.interceptRequest(req)) || req;
             var url = String(req.url) + (req.param ? String(req.param) : "");
             var headers = Object.assign({}, req.headers || {});
-            if (req.cookies && req.cookies.length && !headers.Cookie && !headers.cookie) {
-              headers.Cookie = req.cookies.map(function (c) { return c.name + "=" + c.value; }).join("; ");
+            var cookies = (req.cookies && req.cookies.length) ? req.cookies : cookieStore.getAllCookies();
+            if (cookies.length && !headers.Cookie && !headers.cookie) {
+              headers.Cookie = cookies.map(function (c) { return c.name + "=" + c.value; }).join("; ");
             }
             var body = req.data;
             if (body !== undefined && body !== null && typeof body !== "string") body = JSON.stringify(body);
@@ -161,6 +190,16 @@ enum PaperbackShim {
           var ids = JSON.parse(url);
           var d = await ext.getChapterDetails(ids[0], ids[1]);
           return ((d && d.pages) || []).map(function (u) { return { url: String(u) }; });
+        },
+        // Where (and as which browser) the person should pass a site's browser check, if the source says so.
+        bypass: async function () {
+          try {
+            if (typeof ext.getCloudflareBypassRequestAsync === "function") {
+              var r = await ext.getCloudflareBypassRequestAsync();
+              if (r && r.url) return { url: String(r.url), headers: r.headers || {} };
+            }
+          } catch (e) {}
+          return {};
         },
         imageHeaders: async function () {
           try {

@@ -69,8 +69,10 @@ wildcard domains before approving.)
 
 ## Paperback sources
 
-Add a Paperback repository's folder URL (or its `versioning.json`) on the Repos tab. Each entry is a compiled
-JavaScript bundle at `<repo>/<id>/source.js`.
+Add a Paperback **0.8** repository's folder URL (or its `versioning.json`) on the Repos tab. A folder is probed
+for its `0.8/` sub-folder first. Each entry is a compiled JavaScript bundle at `<repo>/<id>/source.js`
+(`index.js` is tried too, and so is a `0.8/` folder next to the index). **Paperback 0.9 repositories use a
+different extension API and are refused with an explanation** rather than half-installed.
 
 - The bundle runs in the same sandbox as any other extension, on top of a host layer the app implements:
   the `App.create*` factories, a request manager that goes through the app's network layer, an in-memory state
@@ -83,7 +85,30 @@ JavaScript bundle at `<repo>/<id>/source.js`.
   and pins that package's hash, so later tampering with the stored files is detected, but the download itself is
   only as trustworthy as the repository. The Available list marks these entries "No checksum". Adult-rated
   sources are hidden unless you switch "Show adult sources" on.
-- Not supported: settings screens, PUT/DELETE requests, browser/WebView challenges (such sources report an error).
+- Host API coverage was checked against real 0.8 bundles: `requestManager.schedule`, `getDefaultUserAgent`,
+  `cookieStore`, `getCloudflareBypassRequestAsync`, and every `App.create*` factory they call.
+- Not supported: settings screens, PUT/DELETE requests.
+
+## Verify access (sites that show a browser check)
+
+Some sites answer with a "checking your browser" page (Cloudflare and similar) instead of content.
+
+- The app detects it from the response (status 403/503 with the check's markers, or the `cf-mitigated`
+  header) and from the error text Paperback sources throw themselves ("CLOUDFLARE BYPASS ERROR"). Paperback
+  sources that declare the Cloudflare intent are badged **Needs verification** before any request is made.
+- The person passes the check in an in-app browser (**Verify** on the source, the banner above any screen, or
+  **Source Settings → Re-Verify Access**). Nothing is solved automatically. The browser uses a non-persistent
+  data store and may only stay on the source's own site, over https.
+- When the site hands out its clearance cookie (or the page loads normally), the site's cookies are copied into
+  the app's cookie jar and the browser identity (User-Agent) they were earned with is remembered per site. Every
+  later request to that site, including covers and downloads, presents that same User-Agent, because the
+  clearance does not work for any other. Extension scripts never see the cookies.
+- A Paperback source can name its own page and User-Agent with `getCloudflareBypassRequestAsync()`; the app
+  uses them when present.
+- Clearances expire (the cookie's own expiry, or 6 hours when it has none). **Source Settings** shows the state
+  and offers **Clear Source Cache** and **Reset Settings** (which also forgets the verification).
+- A site can still refuse the app after verification (for example by judging the connection itself). Verification
+  is a best effort, not a guarantee.
 
 ## Library sections
 

@@ -17,7 +17,7 @@ extension SourceError: LocalizedError {
         case .timeout: return "The source took too long to respond."
         case .notEnabled: return "This source is not enabled."
         case .domainNotAllowed(let host): return "Blocked a request to \(host), which the extension did not declare."
-        case .challengeRequired: return "The site is showing a browser check, which is not supported yet."
+        case .challengeRequired: return "This site needs a quick browser check. Open Verify Access for the source to continue."
         case .network(let m), .parse(let m), .runtime(let m), .unsupported(let m): return m
         }
     }

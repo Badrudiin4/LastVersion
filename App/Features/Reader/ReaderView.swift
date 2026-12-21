@@ -41,6 +41,7 @@ struct ReaderView: View {
     @State private var model: ReaderModel
     @State private var showSettings = false
     @State private var hideTask: Task<Void, Never>?
+    @State private var verifying: VerifyRequest?
     let kind: SourceKind
 
     init(manga: Manga, chapters: [Chapter], startIndex: Int, kind: SourceKind, settings: ReaderSettings) {
@@ -58,9 +59,17 @@ struct ReaderView: View {
                 VStack(spacing: 14) {
                     Image(systemName: "exclamationmark.triangle").font(.system(size: 34)).foregroundStyle(Theme.accent)
                     Text(error).font(.app(15)).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center)
+                    if app.challengedSources[model.chapter.key.sourceId] != nil {
+                        Button("Verify access") { startVerification() }
+                            .font(.app(16, .semibold)).foregroundStyle(Theme.accentInk)
+                            .padding(.horizontal, 24).frame(height: 46).background(Theme.accent, in: Capsule())
+                    }
                     Button("Try again") { Task { await loadChapter() } }
-                        .font(.app(16, .semibold)).foregroundStyle(Theme.accentInk)
-                        .padding(.horizontal, 24).frame(height: 46).background(Theme.accent, in: Capsule())
+                        .font(.app(16, .semibold))
+                        .foregroundStyle(app.challengedSources[model.chapter.key.sourceId] != nil ? Color.white : Theme.accentInk)
+                        .padding(.horizontal, 24).frame(height: 46)
+                        .background(app.challengedSources[model.chapter.key.sourceId] != nil ? Color.white.opacity(0.1) : Theme.accent,
+                                    in: Capsule())
                 }
                 .padding(32)
             } else {
@@ -73,6 +82,10 @@ struct ReaderView: View {
         }
         .statusBarHidden(!model.panelsVisible)
         .task(id: model.chapterIndex) { await loadChapter() }
+        .verificationSheet($verifying)
+        .onChange(of: app.verifyEpoch) { _, _ in
+            if model.error != nil { Task { await loadChapter() } }     // a browser check was just passed
+        }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = model.settings.keepScreenOn
             model.sessionStart = Date()
@@ -231,6 +244,10 @@ struct ReaderView: View {
         guard model.chapters.indices.contains(index), index != model.chapterIndex else { return }
         flushReadingTime()
         model.chapterIndex = index           // .task(id:) loads the new chapter
+    }
+
+    private func startVerification() {
+        Task { verifying = try? await app.makeVerifyRequest(sourceId: model.chapter.key.sourceId) }
     }
 
     private func loadChapter() async {

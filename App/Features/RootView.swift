@@ -17,6 +17,7 @@ struct RootView: View {
                 case .stats: StatsView()
                 }
             }
+            .safeAreaInset(edge: .top, spacing: 0) { VerificationBanner() }
             FloatingTabBar(selection: $app.tab)
                 .padding(.horizontal, 12)
                 .padding(.bottom, 6)
@@ -27,6 +28,11 @@ struct RootView: View {
                 .presentationCornerRadius(44)
                 .presentationBackground(Theme.bgBase)
         }
+        .verificationSheet($app.verifyRequest)
+        .alert("Couldn't open verification", isPresented: Binding(
+            get: { app.verifyError != nil }, set: { if !$0 { app.verifyError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(app.verifyError ?? "") }
         .alert("Add repository?", isPresented: Binding(
             get: { app.pendingRepoURL != nil },
             set: { if !$0 { app.pendingRepoURL = nil } })) {

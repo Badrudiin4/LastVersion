@@ -26,6 +26,8 @@ public struct IndexEntry: Codable, Sendable, Identifiable, Hashable {
     /// The source's own identifier inside its bundle (Paperback `Sources[<id>]`).
     public var sourceKey: String? = nil
     public var adult: Bool? = nil
+    /// The source's site shows a browser check, so the person has to verify access before it can load.
+    public var needsVerification: Bool? = nil
 }
 
 public struct RepoIndex: Codable, Sendable {
@@ -47,6 +49,7 @@ public struct InstallOutcome: Sendable { public var signed: Bool }
 public enum RepoError: Error, LocalizedError, Equatable {
     case notHTTPS, http(Int), badIndex(String), badPackage(String), hashMismatch
     case signatureInvalid, keyChanged, manifestMismatch, downgrade(installed: Int, offered: Int)
+    case unsupportedFormat(String), packageNotFound(tried: Int)
 
     public var errorDescription: String? {
         switch self {
@@ -59,6 +62,10 @@ public enum RepoError: Error, LocalizedError, Equatable {
         case .keyChanged: return "This repository is now signed with a different key than before. Nothing was installed."
         case .manifestMismatch: return "The package does not match the index entry (id or version). Nothing was installed."
         case .downgrade(let installed, let offered): return "Version \(offered) is older than the installed version \(installed)."
+        case .unsupportedFormat(let what):
+            return "This is a \(what) repository, which this app cannot run. Paperback 0.8 repositories work: look for the repository's 0.8 folder and add that instead."
+        case .packageNotFound(let tried):
+            return "The source's file was not found in the repository (tried \(tried) location\(tried == 1 ? "" : "s")). The repository may use a different layout or Paperback version."
         }
     }
 }
@@ -82,6 +89,7 @@ public final class RepoService: @unchecked Sendable {
         if let own = try? JSONDecoder().decode(RepoIndex.self, from: result.data) {
             index = own
         } else if let versioning = try? JSONDecoder().decode(PaperbackVersioning.self, from: result.data) {
+            if versioning.isNineFormat { throw RepoError.unsupportedFormat("Paperback 0.9") }
             index = Self.adapt(versioning, repoURL: url)
         } else {
             throw RepoError.badIndex("Not a recognised repository index.")
@@ -102,9 +110,25 @@ public final class RepoService: @unchecked Sendable {
             var contentRating: String?
             var websiteBaseURL: String?
             var tags: [Tag]?
+            /// 0.8: bit flags of what the source does (16 = needs Cloudflare bypass).
+            var intents: Int?
+            /// 0.9 only: replaces `intents`.
+            var capabilities: Int?
         }
+        struct Marker: Decodable {}
         var sources: [Entry]
+        /// 0.9 repositories describe how they were built; 0.8 ones do not.
+        var builtWith: Marker?
+        var repository: Marker?
+
+        /// Paperback 0.9 uses a different extension API (and `index.js` bundles), not the 0.8 one this app runs.
+        var isNineFormat: Bool {
+            builtWith != nil || sources.contains { $0.intents == nil && $0.capabilities != nil }
+        }
     }
+
+    /// `SourceIntents.CLOUDFLARE_BYPASS_REQUIRED` in Paperback 0.8.
+    private static let cloudflareIntent = 16
 
     /// Each source lives at `<repo base>/<id>/source.js`, next to `versioning.json`.
     private static func adapt(_ v: PaperbackVersioning, repoURL: URL) -> RepoIndex {
@@ -115,7 +139,8 @@ public final class RepoService: @unchecked Sendable {
                               version: versionNumber(m.version), kind: .manga, types: nil, permissions: nil,
                               domains: nil, author: m.author, package: "\(m.id)/source.js", sha256: nil, signature: nil,
                               engine: .paperback, notes: adult ? "Adult content." : nil, homepage: m.websiteBaseURL,
-                              sourceKey: m.id, adult: adult)
+                              sourceKey: m.id, adult: adult,
+                              needsVerification: ((m.intents ?? 0) & cloudflareIntent) != 0 ? true : nil)
         }
         let parts = repoURL.pathComponents.filter { $0 != "/" && $0 != "versioning.json" }
         let name = [repoURL.host, parts.first].compactMap { $0 }.joined(separator: "/")
@@ -184,21 +209,84 @@ public final class RepoService: @unchecked Sendable {
         return try await finish(package: package, data: data, hash: hash, repo: repo, signed: signed)
     }
 
+    /// Where a 0.8 bundle may live. Repositories publish `<id>/source.js` next to `versioning.json`; some use
+    /// `index.js`; and a repository added without its version folder keeps its sources under `0.8/`.
+    static func packageCandidates(_ entry: IndexEntry, indexURL: URL) -> [URL] {
+        var relatives = [entry.package]
+        if entry.package.hasSuffix("/source.js") {
+            relatives.append(String(entry.package.dropLast("source.js".count)) + "index.js")
+        }
+        var out: [URL] = []
+        func add(_ url: URL?) {
+            guard let url = url?.absoluteURL, url.scheme == "https", !out.contains(url) else { return }
+            out.append(url)
+        }
+        for relative in relatives { add(URL(string: relative, relativeTo: indexURL)) }
+        if !indexURL.path.contains("/0.8/") {
+            let folder = indexURL.deletingLastPathComponent().appendingPathComponent("0.8", isDirectory: true)
+            for relative in relatives { add(URL(string: relative, relativeTo: folder)) }
+        }
+        return out
+    }
+
+    /// Paperback 0.9 bundles talk to a different host API (`Application.*`), which this app does not provide.
+    static func looksLikeNineSource(_ script: String) -> Bool {
+        // (`PaperbackExtensionBase` is not a marker: 0.8 bundles contain a class of that name too.)
+        let nine = script.contains("Application.registerInterceptor") || script.contains("Application.scheduleRequest")
+        return nine && !script.contains("App.createRequestManager")
+    }
+
+    /// Turns what the person pasted into the URL of a `versioning.json`: a folder is probed for its `0.8`
+    /// sub-folder first, then for `versioning.json` directly. Links that already name a file are kept.
+    public func resolveRepositoryURL(_ url: URL) async -> String {
+        guard url.scheme == "https", url.pathExtension.lowercased() != "json" else { return url.absoluteString }
+        let folder = url.absoluteString.hasSuffix("/") ? url.absoluteString : url.absoluteString + "/"
+        var candidates: [String] = []
+        if !folder.contains("/0.8/") { candidates.append(folder + "0.8/versioning.json") }
+        candidates.append(folder + "versioning.json")
+        for text in candidates {
+            guard let candidate = URL(string: text),
+                  let result = try? await http.send(HTTPRequestSpec(url: candidate), allowedHost: { _ in true }, maxBytes: 1_000_000),
+                  (200..<300).contains(result.status) else { continue }
+            return text
+        }
+        return folder + "versioning.json"
+    }
+
     /// Paperback sources are a single JavaScript bundle with no published checksum. The app wraps the bundle in
     /// its own package, hashes THAT, and pins the hash: later tampering with the stored files is detected, but
     /// the download itself rests on HTTPS alone (the UI says so).
     private func installPaperback(_ entry: IndexEntry, from repo: RepoInfo) async throws -> InstallOutcome {
-        guard let indexURL = URL(string: repo.url), indexURL.scheme == "https",
-              let scriptURL = URL(string: entry.package, relativeTo: indexURL)?.absoluteURL,
-              scriptURL.scheme == "https" else { throw RepoError.notHTTPS }
-        let download = try await http.send(HTTPRequestSpec(url: scriptURL), allowedHost: { _ in true }, maxBytes: 3_000_000)
-        guard (200..<300).contains(download.status) else { throw RepoError.http(download.status) }
-        let script = String(decoding: download.data, as: UTF8.self)
+        guard let indexURL = URL(string: repo.url), indexURL.scheme == "https" else { throw RepoError.notHTTPS }
+        let candidates = Self.packageCandidates(entry, indexURL: indexURL)
+        guard !candidates.isEmpty else { throw RepoError.notHTTPS }
+
+        var downloaded: String?
+        var firstStatus: Int?
+        var firstFailure: Error?
+        for url in candidates {
+            do {
+                let download = try await http.send(HTTPRequestSpec(url: url), allowedHost: { _ in true }, maxBytes: 3_000_000)
+                guard (200..<300).contains(download.status) else { firstStatus = firstStatus ?? download.status; continue }
+                downloaded = String(decoding: download.data, as: UTF8.self)
+                break
+            } catch {
+                firstFailure = firstFailure ?? error
+            }
+        }
+        guard let script = downloaded else {
+            if let firstFailure { throw firstFailure }
+            if firstStatus == 404 || firstStatus == 403 { throw RepoError.packageNotFound(tried: candidates.count) }
+            throw RepoError.http(firstStatus ?? 404)
+        }
+        if Self.looksLikeNineSource(script) { throw RepoError.unsupportedFormat("Paperback 0.9") }
         guard script.contains("Sources"), script.contains("getMangaDetails") else {
             throw RepoError.badPackage("This is not a Paperback source bundle.")
         }
+        var capabilities = ["paperback-id:\(entry.sourceKey ?? entry.name)"]
+        if entry.needsVerification == true { capabilities.append("challenge") }
         let manifest = SourceManifest(id: entry.id, name: entry.name, lang: entry.lang, version: entry.version,
-                                      kind: entry.kind, domains: ["*"], capabilities: ["paperback-id:\(entry.sourceKey ?? entry.name)"],
+                                      kind: entry.kind, domains: ["*"], capabilities: capabilities,
                                       types: [.sourceProvider], permissions: [.network],
                                       author: entry.author, homepage: entry.homepage, engine: .paperback)
         let package = ExtensionPackage(manifest: manifest, script: script)

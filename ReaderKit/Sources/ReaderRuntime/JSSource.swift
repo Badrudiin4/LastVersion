@@ -217,6 +217,7 @@ final class JSSource: @unchecked Sendable {
         let log: @convention(block) (String) -> Void = { NSLog("[ext:%@] %@", id, $0) }
         let done: @convention(block) (Int, Bool, String) -> Void = { [weak self] callId, ok, payload in
             if ok { self?.complete(callId, .success(payload)) }
+            else if let url = JSChallenge.url(in: payload) { self?.complete(callId, .failure(.challengeRequired(url))) }
             else if payload.contains("terminated") { self?.poison(); self?.complete(callId, .failure(.timeout)) }
             else { self?.complete(callId, .failure(.runtime(payload))) }
         }
@@ -230,7 +231,9 @@ final class JSSource: @unchecked Sendable {
                     let response = try await handler(requestJSON)
                     self.queue.async { self.settleFetch(token, ok: true, payload: response) }
                 } catch {
-                    let message = error.localizedDescription
+                    let message: String
+                    if case SourceError.challengeRequired(let url) = error { message = JSChallenge.message(for: url) }
+                    else { message = error.localizedDescription }
                     self.queue.async { self.settleFetch(token, ok: false, payload: message) }
                 }
             }
