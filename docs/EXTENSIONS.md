@@ -69,10 +69,14 @@ wildcard domains before approving.)
 
 ## Paperback sources
 
-Add a Paperback **0.8** repository's folder URL (or its `versioning.json`) on the Repos tab. A folder is probed
+Add a Paperback **0.5 to 0.8** repository's folder URL (or its `versioning.json`) on the Repos tab. A folder is probed
 for its `0.8/` sub-folder first. Each entry is a compiled JavaScript bundle at `<repo>/<id>/source.js`
 (`index.js` is tried too, and so is a `0.8/` folder next to the index). **Paperback 0.9 repositories use a
-different extension API and are refused with an explanation** rather than half-installed.
+different extension API and are refused with an explanation** rather than half-installed. Older (0.5/0.6)
+bundles call the factories as plain globals (`createRequestManager(...)`) and return slightly different shapes
+(`{ id, title: { text } }` tiles, a flat manga object, numeric status); the runtime accepts both. How to
+tell the versions apart: 0.9 entries carry `capabilities`/`language`/`badges` and a `1.x` toolchain in
+`builtWith`; 0.8 entries carry `intents` (and may also name a `0.8.x` toolchain); 0.5/0.6 entries have neither.
 
 - The bundle runs in the same sandbox as any other extension, on top of a host layer the app implements:
   the `App.create*` factories, a request manager that goes through the app's network layer, an in-memory state

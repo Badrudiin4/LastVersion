@@ -115,20 +115,28 @@ public final class RepoService: @unchecked Sendable {
             /// 0.9 only: replaces `intents`.
             var capabilities: Int?
         }
-        struct Marker: Decodable {}
+        struct Built: Decodable { var toolchain: String? }
         var sources: [Entry]
-        /// 0.9 repositories describe how they were built; 0.8 ones do not.
-        var builtWith: Marker?
-        var repository: Marker?
+        /// Both 0.8 and 0.9 repositories say what built them (`0.8.7`, `1.0.0-alpha.53`); 0.6 ones do not.
+        var builtWith: Built?
 
-        /// Paperback 0.9 uses a different extension API (and `index.js` bundles), not the 0.8 one this app runs.
+        /// Paperback 0.9 uses a different extension API than the 0.5-0.8 one this app runs. Its entries have
+        /// `capabilities` where older ones have `intents`, and it is built by the 1.x toolchain.
         var isNineFormat: Bool {
-            builtWith != nil || sources.contains { $0.intents == nil && $0.capabilities != nil }
+            if sources.contains(where: { $0.intents == nil && $0.capabilities != nil }) { return true }
+            guard let toolchain = builtWith?.toolchain else { return false }
+            return toolchain.hasPrefix("1.") || toolchain.hasPrefix("0.9")
         }
     }
 
     /// `SourceIntents.CLOUDFLARE_BYPASS_REQUIRED` in Paperback 0.8.
     private static let cloudflareIntent = 16
+
+    /// 0.8 entries say so with an intent bit; 0.5/0.6 ones with a "Cloudflare" tag.
+    private static func needsVerification(_ entry: PaperbackVersioning.Entry) -> Bool {
+        if ((entry.intents ?? 0) & cloudflareIntent) != 0 { return true }
+        return (entry.tags ?? []).contains { $0.text.lowercased().contains("cloudflare") }
+    }
 
     /// Each source lives at `<repo base>/<id>/source.js`, next to `versioning.json`.
     private static func adapt(_ v: PaperbackVersioning, repoURL: URL) -> RepoIndex {
@@ -140,7 +148,7 @@ public final class RepoService: @unchecked Sendable {
                               domains: nil, author: m.author, package: "\(m.id)/source.js", sha256: nil, signature: nil,
                               engine: .paperback, notes: adult ? "Adult content." : nil, homepage: m.websiteBaseURL,
                               sourceKey: m.id, adult: adult,
-                              needsVerification: ((m.intents ?? 0) & cloudflareIntent) != 0 ? true : nil)
+                              needsVerification: Self.needsVerification(m) ? true : nil)
         }
         let parts = repoURL.pathComponents.filter { $0 != "/" && $0 != "versioning.json" }
         let name = [repoURL.host, parts.first].compactMap { $0 }.joined(separator: "/")

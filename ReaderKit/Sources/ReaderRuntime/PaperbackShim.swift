@@ -116,6 +116,16 @@ enum PaperbackShim {
           return undefined;
         }
       });
+
+      // Paperback 0.5/0.6 bundles call the same factories as bare globals (`createRequestManager(...)`).
+      g.createRequestManager = factories.createRequestManager;
+      g.createSourceStateManager = factories.createSourceStateManager;
+      ["createRequest", "createRequestObject", "createManga", "createChapter", "createChapterDetails",
+       "createMangaTile", "createIconText", "createHomeSection", "createPagedResults", "createTag",
+       "createTagSection", "createMangaUpdates", "createCookie", "createSourceManga", "createPartialSourceManga",
+       "createMangaInfo", "createSearchRequest", "createTagSection"].forEach(function (name) {
+        if (typeof g[name] === "undefined") g[name] = function (x) { return x; };
+      });
     })(this);
     """#
 
@@ -136,7 +146,12 @@ enum PaperbackShim {
       var ext = new Cls(g.cheerio);
       g.__ext = ext;
 
-      function tile(t) { return { url: String(t.mangaId), title: String(t.title), cover: t.image ? String(t.image) : undefined }; }
+      // 0.8 tiles are { mangaId, title: "..." }; 0.5/0.6 ones are { id, title: { text: "..." } }.
+      function tile(t) {
+        var id = t.mangaId !== undefined ? t.mangaId : t.id;
+        var title = typeof t.title === "string" ? t.title : (t.title && t.title.text);
+        return { url: String(id), title: String(title || ""), cover: t.image ? String(t.image) : undefined };
+      }
       function tiles(list) { return (list || []).map(tile); }
 
       async function sections() {
@@ -151,12 +166,13 @@ enum PaperbackShim {
       }
 
       var STATUS = { ongoing: "ongoing", completed: "completed", complete: "completed", hiatus: "hiatus", cancelled: "cancelled", canceled: "cancelled" };
+      var STATUS_NUMBER = { 0: "completed", 1: "ongoing", 3: "cancelled", 4: "hiatus" };     // 0.5/0.6 used numbers
       function chapterUrl(mangaId, chapterId) { return JSON.stringify([String(mangaId), String(chapterId)]); }
 
       g.source = {
         home: async function () {
           return (await sections()).map(function (s) {
-            return { title: String(s.title || "Featured"), items: tiles(s.items), hasNext: !!s.containsMoreItems };
+            return { title: String(s.title || "Featured"), items: tiles(s.items), hasNext: !!(s.containsMoreItems || s.view_more) };
           });
         },
         search: async function (query) {
@@ -165,16 +181,19 @@ enum PaperbackShim {
         },
         details: async function (mangaId) {
           var m = await ext.getMangaDetails(mangaId);
-          var info = (m && m.mangaInfo) || {};
+          var info = (m && (m.mangaInfo || m)) || {};
           var chapters = await ext.getChapters(mangaId);
           var genres = [];
-          (info.tags || []).forEach(function (sec) { (sec.tags || []).forEach(function (t) { if (t && t.label) genres.push(String(t.label)); }); });
-          var status = String(info.status || "").toLowerCase();
+          (info.tags || []).forEach(function (sec) {
+            if (sec && sec.tags) sec.tags.forEach(function (t) { if (t && t.label) genres.push(String(t.label)); });
+            else if (sec && sec.label) genres.push(String(sec.label));
+          });
+          var status = typeof info.status === "number" ? STATUS_NUMBER[info.status] : String(info.status || "").toLowerCase();
           return {
             title: (info.titles && info.titles[0]) ? String(info.titles[0]) : undefined,
             cover: info.image ? String(info.image) : undefined,
             author: info.author || undefined, artist: info.artist || undefined,
-            summary: info.desc || undefined, genres: genres, status: STATUS[status] || "unknown",
+            summary: info.desc || undefined, genres: genres, status: (typeof info.status === "number" ? status : STATUS[status]) || "unknown",
             chapters: (chapters || []).map(function (c) {
               var n = Number(c.chapNum), ms = c.time ? new Date(c.time).getTime() : NaN;
               return {
@@ -194,10 +213,10 @@ enum PaperbackShim {
         // Where (and as which browser) the person should pass a site's browser check, if the source says so.
         bypass: async function () {
           try {
-            if (typeof ext.getCloudflareBypassRequestAsync === "function") {
-              var r = await ext.getCloudflareBypassRequestAsync();
-              if (r && r.url) return { url: String(r.url), headers: r.headers || {} };
-            }
+            var r = null;
+            if (typeof ext.getCloudflareBypassRequestAsync === "function") r = await ext.getCloudflareBypassRequestAsync();
+            else if (typeof ext.getCloudflareBypassRequest === "function") r = await ext.getCloudflareBypassRequest();   // 0.5/0.6
+            if (r && r.url) return { url: String(r.url), headers: r.headers || {} };
           } catch (e) {}
           return {};
         },

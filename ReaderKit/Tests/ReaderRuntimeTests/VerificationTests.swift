@@ -203,6 +203,57 @@ final class PaperbackCompatTests: XCTestCase {
         XCTAssertFalse(RepoService.looksLikeNineSource("class PaperbackExtensionBase {} App.createRequestManager({})"))
     }
 
+    func testEightRepositoryThatNamesItsToolchainIsNotMistakenForNine() async throws {
+        let env = try Env()
+        env.http.route(indexURL, text: """
+            {"buildTime":"x","sources":[{"id":"Demo","name":"Demo Source","version":"1.2.3","contentRating":"EVERYONE",
+              "websiteBaseURL":"https://demo.test","intents":47}],
+             "builtWith":{"toolchain":"0.8.0-alpha.47","types":"0.8.0-alpha.47"}}
+            """)
+        try await env.db.addRepo(url: indexURL, name: "Repo")
+        let listings = await env.repos.listings()
+        XCTAssertNil(listings.first?.error)
+        XCTAssertEqual(listings.first?.index?.extensions.count, 1)
+    }
+
+    func testOlderRepositoryFlagsCloudflareFromItsTag() async throws {
+        let env = try Env()
+        env.http.route(indexURL, text: """
+            {"buildTime":"x","sources":[
+              {"id":"Demo","name":"Demo Source","version":"2.0.6","websiteBaseURL":"https://demo.test","tags":[{"text":"Cloudflare","type":"warning"}]},
+              {"id":"Plain","name":"Plain","version":"1.0.0","websiteBaseURL":"https://plain.test","tags":[{"text":"Notifications","type":"success"}]}]}
+            """)
+        try await env.db.addRepo(url: indexURL, name: "Repo")
+        let entries = await env.repos.listings().first?.index?.extensions ?? []
+        XCTAssertEqual(entries.map { $0.needsVerification ?? false }, [true, false])
+    }
+
+    /// Paperback 0.5/0.6 bundles call `createRequestManager(...)`, `createManga(...)` etc. as plain globals and
+    /// return `{ id, title: { text } }` tiles and a flat manga object.
+    func testPaperbackSixSourcesRunThroughTheSameShim() async throws {
+        let env = try Env()
+        publish(env, bundle: paperbackOldDemo)
+        try await env.repos.install(try await entry(env), from: repo, signingKey: nil)
+        try await enable(env)
+
+        let catalog = try await env.runtime.catalog(section: .manga)
+        XCTAssertEqual(catalog.sections.first?.title, "Latest")
+        XCTAssertEqual(catalog.sections.first?.items.map(\.title), ["Old One"])
+
+        let found = try await env.runtime.search(section: .manga, query: "x")
+        XCTAssertEqual(found.map(\.title), ["Old One"])
+
+        let key = ItemKey(sourceId: "paperback.demo", url: "/m/1")
+        try await env.db.upsertManga(Manga(key: key, title: "One"))
+        let (manga, chapters) = try await env.runtime.details(of: key)
+        XCTAssertEqual(manga.title, "Old One")
+        XCTAssertEqual(manga.status, .ongoing, "0.6 reports status as a number")
+        XCTAssertEqual(manga.genres, ["Action"])
+        XCTAssertEqual(chapters.map(\.name), ["Ch 1"])
+        let pages = try await env.runtime.pages(of: try XCTUnwrap(chapters.first).key)
+        XCTAssertEqual(pages.map(\.imageURL.absoluteString), ["https://demo.test/p1.jpg"])
+    }
+
     // MARK: Runtime behaviour
 
     func testBrowserCheckBecomesAVerificationRequest() async throws {
@@ -249,3 +300,37 @@ final class PaperbackCompatTests: XCTestCase {
         XCTAssertEqual(VerificationStore.shared.userAgent(forHost: "cdn.agent.test"), "VerifiedUA")
     }
 }
+
+/// A Paperback 0.6-style source: global factories, flat manga object, `{ id, title: { text } }` tiles.
+let paperbackOldDemo = #"""
+var Sources = (function () {
+  class Demo {
+    constructor(cheerio) {
+      this.cheerio = cheerio;
+      this.requestManager = createRequestManager({ requestsPerSecond: 5, requestTimeout: 20000 });
+    }
+    async getMangaDetails(mangaId) {
+      await this.requestManager.schedule(createRequestObject({ url: "https://demo.test" + mangaId, method: "GET" }), 1);
+      return createManga({ id: mangaId, titles: ["Old One"], image: "https://demo.test/c.jpg", status: 1,
+        author: "A", desc: "D",
+        tags: [createTagSection({ id: "g", label: "genres", tags: [createTag({ id: "x", label: "Action" })] })] });
+    }
+    async getChapters(mangaId) {
+      return [createChapter({ id: "c1", mangaId: mangaId, name: "Ch 1", langCode: "en", chapNum: 1, time: new Date(1700000000000) })];
+    }
+    async getChapterDetails(mangaId, chapterId) {
+      return createChapterDetails({ id: chapterId, mangaId: mangaId, pages: ["https://demo.test/p1.jpg"], longStrip: false });
+    }
+    async getSearchResults(query) {
+      return createPagedResults({ results: [createMangaTile({ id: "/m/1", image: "https://demo.test/c.jpg",
+        title: createIconText({ text: "Old One" }) })] });
+    }
+    async getHomePageSections(callback) {
+      const section = createHomeSection({ id: "latest", title: "Latest", view_more: true });
+      section.items = [createMangaTile({ id: "/m/1", image: "https://demo.test/c.jpg", title: createIconText({ text: "Old One" }) })];
+      callback(section);
+    }
+  }
+  return { Demo };
+})();
+"""#
