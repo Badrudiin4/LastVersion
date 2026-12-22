@@ -38,6 +38,11 @@ struct ReaderView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("reader.prefetch") private var prefetch = 3
+    @AppStorage("reader.zoom.enabled") private var zoomEnabled = true
+    @AppStorage("reader.zoom.doubleTap") private var doubleTapZoom = true
+    @AppStorage("reader.zoom.max") private var maxZoom = 4.0
+    @State private var zoom: CGFloat = 1
+    @State private var zoomReset = 0
     @State private var model: ReaderModel
     @State private var showSettings = false
     @State private var hideTask: Task<Void, Never>?
@@ -99,7 +104,11 @@ struct ReaderView: View {
             let downloads = app.downloads
             Task { await downloads.chapterClosed(key, finished: finished) }
         }
+        .onChange(of: zoom > 1.01) { _, zoomedIn in
+            if zoomedIn, model.panelsVisible { withAnimation { model.panelsVisible = false } }   // room to look
+        }
         .onChange(of: model.spreadID) { _, _ in
+            zoomReset &+= 1
             model.lastPage = model.currentPage
             persistProgress()
             prefetchAhead()
@@ -134,6 +143,10 @@ struct ReaderView: View {
             }
             .scrollPosition(id: $model.spreadID)
             .pagedIf(paged)
+            .scrollDisabled(zoom > 1.01 && !(axis == .vertical && !paged))   // zoomed: drags pan the picture
+            .modifier(PinchZoom(zoom: $zoom, enabled: zoomEnabled, doubleTapZooms: doubleTapZoom,
+                                maxZoom: CGFloat(maxZoom), verticalScrolls: axis == .vertical && !paged,
+                                size: geo.size, resetToken: zoomReset))
             .environment(\.layoutDirection, s.axis == .horizontal && s.flow == .rightToLeft ? .rightToLeft : .leftToRight)
         }
     }

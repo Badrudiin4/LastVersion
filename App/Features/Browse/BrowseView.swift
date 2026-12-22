@@ -80,6 +80,7 @@ struct CatalogContent: View {
     let kind: SourceKind
     let model: BrowseViewModel
     var showHero = true
+    var layout = CatalogLayout.rails
     @Environment(AppState.self) private var app
 
     var body: some View {
@@ -98,18 +99,35 @@ struct CatalogContent: View {
             }
             if showHero && !model.catalog.featured.isEmpty { HeroCarousel(items: model.catalog.featured) }
             ForEach(model.catalog.sections) { section in
+                let items = layout.limit > 0 ? Array(section.items.prefix(layout.limit)) : section.items
                 VStack(spacing: 14) {
                     SectionTitle(text: section.title)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 14) {
-                            ForEach(section.items) { manga in
-                                NavigationLink(value: manga) { CoverCard(manga: manga) }.buttonStyle(.plain)
+                    if layout.grid {
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: layout.gap, alignment: .top),
+                                                 count: layout.columns > 0 ? layout.columns : 2),
+                                  spacing: layout.gap) {
+                            ForEach(items) { card($0) }
+                        }
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            LazyHStack(alignment: .top, spacing: layout.columns == 0 ? 14 : layout.gap) {
+                                ForEach(items) { card($0) }
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+extension CatalogContent {
+    fileprivate func card(_ manga: Manga) -> some View {
+        NavigationLink(value: manga) {
+            CoverCard(manga: manga, width: layout.coverWidth ?? 150, compact: layout.compact,
+                      showTitle: layout.showTitles, showRating: layout.showRatings)
+        }
+        .buttonStyle(.plain)
     }
 }
 

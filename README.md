@@ -1,4 +1,4 @@
-# Reader
+# GreenDot
 
 Open-source manga & comic reader for iOS 17+, built to be sideloaded with SideStore on a free Apple ID.
 The app ships **no content and no source definitions**; catalogs come from user-installed extensions
@@ -6,7 +6,7 @@ The app ships **no content and no source definitions**; catalogs come from user-
 
 ## Build without a Mac
 1. Push this folder to a GitHub repo.
-2. Actions > "Build unsigned IPA" > Run workflow. It runs the package tests, builds, and uploads `Reader.ipa`.
+2. Actions > "Build unsigned IPA" > Run workflow. It runs the package tests, builds, and uploads `GreenDot.ipa`.
 3. Download the artifact, open it in SideStore (it signs with your free Apple ID).
 
 ## Build with a Mac

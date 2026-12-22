@@ -49,7 +49,7 @@ struct ScreenHeader<Trailing: View>: View {
                 .buttonStyle(.plain)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.app(26, .semibold))
-                Text(subtitle).font(.app(15)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                if !subtitle.isEmpty { Text(subtitle).font(.app(15)).foregroundStyle(Theme.textSecondary).lineLimit(1) }
             }
             Spacer(minLength: 0)
             trailing
@@ -206,26 +206,32 @@ struct CoverCard: View {
     var width: CGFloat = 150
     var badge: Int = 0
     var caption: String? = nil
+    /// Tighter padding, corners and type for three or four covers per row.
+    var compact = false
+    var showTitle = true
+    var showRating = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 10) {
             RemoteImage(url: manga.coverURL, sourceId: manga.key.sourceId)
                 .frame(width: width, height: width * 1.42)
-                .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: compact ? 14 : 22, style: .continuous))
                 .overlay(alignment: .topTrailing) {
                     if badge > 0 {
-                        Text("\(badge)").font(.app(13, .bold)).foregroundStyle(Theme.accentInk)
-                            .padding(.horizontal, 9).frame(height: 24)
-                            .background(Theme.accent, in: Capsule()).padding(8)
+                        Text("\(badge)").font(.app(compact ? 11 : 13, .bold)).foregroundStyle(Theme.accentInk)
+                            .padding(.horizontal, compact ? 7 : 9).frame(height: compact ? 20 : 24)
+                            .background(Theme.accent, in: Capsule()).padding(compact ? 5 : 8)
                     }
                 }
-            Text(manga.title).font(.app(15, .medium)).lineLimit(2).multilineTextAlignment(.leading)
-                .frame(width: width, alignment: .leading)
-            if let caption { Text(caption).font(.app(12)).foregroundStyle(Theme.textSecondary).lineLimit(1).frame(width: width, alignment: .leading) }
-            if let rating = manga.rating { RatingChip(score: rating) }
+            if showTitle {
+                Text(manga.title).font(.app(compact ? 12 : 15, .medium)).lineLimit(2).multilineTextAlignment(.leading)
+                    .frame(width: width, alignment: .leading)
+            }
+            if let caption { Text(caption).font(.app(compact ? 11 : 12)).foregroundStyle(Theme.textSecondary).lineLimit(1).frame(width: width, alignment: .leading) }
+            if showRating, let rating = manga.rating { RatingChip(score: rating) }
         }
-        .padding(10)
-        .glassCard(corner: 28)
+        .padding(compact ? 6 : 10)
+        .glassCard(corner: compact ? 20 : 28)
     }
 }
 

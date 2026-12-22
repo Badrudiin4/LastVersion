@@ -87,6 +87,9 @@ struct ProfileSheet: View {
 
 struct SettingsView: View {
     @AppStorage("reader.prefetch") private var prefetch = 3
+    @AppStorage("reader.zoom.enabled") private var zoomEnabled = true
+    @AppStorage("reader.zoom.doubleTap") private var doubleTapZoom = true
+    @AppStorage("reader.zoom.max") private var maxZoom = 4.0
 
     var body: some View {
         ScrollView {
@@ -102,6 +105,14 @@ struct SettingsView: View {
                                subtitle: "Wi-Fi only, storage limit, auto-delete, notifications")
                 }
                 .buttonStyle(.plain)
+
+                SettingsCard("Zooming", footer: "Pinch to zoom a page, drag to look around, double-tap to zoom in and out. While zoomed, dragging moves the picture instead of turning the page.") {
+                    ToggleRow(title: "Pinch to zoom", isOn: $zoomEnabled)
+                    if zoomEnabled {
+                        ToggleRow(title: "Double-tap to zoom", subtitle: "Panels take a moment longer to show or hide", isOn: $doubleTapZoom)
+                        Stepper("Up to \(Int(maxZoom))×", value: $maxZoom, in: 2...8, step: 1).font(.app(17))
+                    }
+                }
 
                 SettingsCard("Loading", footer: "Higher values use more data and memory.") {
                     Stepper("Prefetch \(prefetch) pages ahead", value: $prefetch, in: 1...8)
