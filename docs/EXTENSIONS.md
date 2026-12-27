@@ -186,3 +186,15 @@ the extension makes to it.
 
 `minHostAPI` is the host bridge level the script targets (currently `1`). The host refuses extensions that
 need a newer level than it supports. Level 1 is a draft and may change before the runtime ships.
+
+## Reader: zoom and Smart Panel
+
+- **Zoom** (pinch, drag, double-tap) wraps the whole page area; see `PinchZoom.swift`.
+- **Smart Panel** finds the panels of a page and moves a "camera" from panel to panel. `PanelDetector`
+  (ReaderCore, pure Swift, covered by tests) works on a small greyscale copy of the page: strips of paper
+  colour that run all the way across a region split it, recursively (rows first, then columns), and the result
+  is already in reading order (columns reversed for right-to-left). Pages without gutters (splash pages, text,
+  full-bleed art) give no panels and are shown whole. `PanelGeometry` turns a panel into a zoom and a shift for
+  the screen. Panels are found once per page and cached; nothing is uploaded anywhere.
+- Gutters that are not paper-coloured, panels that overlap, and diagonal layouts are not recognised: such
+  regions stay together as one bigger "panel".

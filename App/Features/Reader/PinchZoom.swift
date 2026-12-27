@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// A zoom and shift the reader asks for (Smart Panel moves the camera to a panel this way).
+struct ZoomFocus: Equatable {
+    var zoom: CGFloat
+    var pan: CGSize
+    var id = UUID()
+}
+
 /// Pinch to zoom, drag to look around, double-tap to zoom in and out. Wraps the reader's whole page area so it
 /// works the same for paged, double-page and continuous reading.
 ///
@@ -15,6 +22,8 @@ struct PinchZoom: ViewModifier {
     let size: CGSize
     /// Changing this puts the page back to 100% (new page, new chapter).
     let resetToken: Int
+    /// When set, the page glides to this zoom and position, then the binding is cleared.
+    @Binding var focus: ZoomFocus?
 
     @State private var baseZoom: CGFloat = 1
     @State private var pan: CGSize = .zero
@@ -31,6 +40,11 @@ struct PinchZoom: ViewModifier {
             .simultaneousGesture(magnify, including: enabled ? .all : .subviews)
             .simultaneousGesture(drag, including: enabled && zoomedIn ? .all : .subviews)
             .onChange(of: resetToken) { _, _ in reset(animated: false) }
+            .onChange(of: focus) { _, requested in
+                guard let requested else { return }
+                glide(to: requested)
+                focus = nil
+            }
             .onChange(of: enabled) { _, on in if !on { reset(animated: false) } }
     }
 
@@ -39,7 +53,7 @@ struct PinchZoom: ViewModifier {
     private var magnify: some Gesture {
         MagnifyGesture()
             .onChanged { value in
-                zoom = min(max(baseZoom * value.magnification, 1), maxZoom)
+                zoom = min(max(baseZoom * value.magnification, 1), max(maxZoom, baseZoom))
                 pan = clamped(pan)
             }
             .onEnded { _ in
@@ -84,10 +98,19 @@ struct PinchZoom: ViewModifier {
     // MARK: Helpers
 
     /// The picture may not be dragged past its own edges.
-    private func clamped(_ value: CGSize) -> CGSize {
-        let maxX = max(0, (zoom - 1) * size.width / 2)
-        let maxY = max(0, (zoom - 1) * size.height / 2)
+    private func clamped(_ value: CGSize, at level: CGFloat? = nil) -> CGSize {
+        let level = level ?? zoom
+        let maxX = max(0, (level - 1) * size.width / 2)
+        let maxY = max(0, (level - 1) * size.height / 2)
         return CGSize(width: min(max(value.width, -maxX), maxX), height: min(max(value.height, -maxY), maxY))
+    }
+
+    private func glide(to target: ZoomFocus) {
+        withAnimation(.smooth(duration: 0.45)) {
+            zoom = max(1, target.zoom); baseZoom = zoom
+            pan = clamped(verticalScrolls ? CGSize(width: target.pan.width, height: 0) : target.pan, at: zoom)
+            basePan = pan
+        }
     }
 
     private func reset(animated: Bool) {

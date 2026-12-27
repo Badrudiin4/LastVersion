@@ -90,6 +90,9 @@ struct SettingsView: View {
     @AppStorage("reader.zoom.enabled") private var zoomEnabled = true
     @AppStorage("reader.zoom.doubleTap") private var doubleTapZoom = true
     @AppStorage("reader.zoom.max") private var maxZoom = 4.0
+    @AppStorage("reader.smart.enabled") private var smartEnabled = false
+    @AppStorage("reader.smart.fullFirst") private var smartFullFirst = true
+    @AppStorage("reader.smart.fullLast") private var smartFullLast = true
 
     var body: some View {
         ScrollView {
@@ -112,6 +115,12 @@ struct SettingsView: View {
                         ToggleRow(title: "Double-tap to zoom", subtitle: "Panels take a moment longer to show or hide", isOn: $doubleTapZoom)
                         Stepper("Up to \(Int(maxZoom))×", value: $maxZoom, in: 2...8, step: 1).font(.app(17))
                     }
+                }
+
+                SettingsCard("Smart Panel", footer: "Zooms into one panel at a time. Tap the right side for the next panel and the left side for the previous one (the other way round when reading right to left); tap the middle for the controls. It needs the single-page layout, and you can also switch it on from the viewfinder button while reading.") {
+                    ToggleRow(title: "Smart Panel", isOn: $smartEnabled)
+                    ToggleRow(title: "Show full page first", isOn: $smartFullFirst)
+                    ToggleRow(title: "Show full page last", isOn: $smartFullLast)
                 }
 
                 SettingsCard("Loading", footer: "Higher values use more data and memory.") {
