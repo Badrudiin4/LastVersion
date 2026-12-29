@@ -190,11 +190,22 @@ need a newer level than it supports. Level 1 is a draft and may change before th
 ## Reader: zoom and Smart Panel
 
 - **Zoom** (pinch, drag, double-tap) wraps the whole page area; see `PinchZoom.swift`.
-- **Smart Panel** finds the panels of a page and moves a "camera" from panel to panel. `PanelDetector`
-  (ReaderCore, pure Swift, covered by tests) works on a small greyscale copy of the page: strips of paper
-  colour that run all the way across a region split it, recursively (rows first, then columns), and the result
-  is already in reading order (columns reversed for right-to-left). Pages without gutters (splash pages, text,
-  full-bleed art) give no panels and are shown whole. `PanelGeometry` turns a panel into a zoom and a shift for
-  the screen. Panels are found once per page and cached; nothing is uploaded anywhere.
-- Gutters that are not paper-coloured, panels that overlap, and diagonal layouts are not recognised: such
-  regions stay together as one bigger "panel".
+- **Smart Panel** moves a "camera" from panel to panel. Pieces, all in `ReaderKit/Sources/ReaderCore` and covered
+  by tests with synthetic pages:
+  - `PanelDetector` reads a small greyscale copy of the page with two independent methods: **gutters** (strips of
+    paper that run across a region split it, recursively) and **components** (paper connected to the page edge
+    is removed and the art falls apart into one shape per panel: pinwheel, staggered, diagonal-ish layouts). Each
+    candidate gets a confidence from coverage, ink left out, overlap, leftover gutter inside a box (panels
+    merged) and cut quality; agreement of both methods raises it. Two pages side by side are split at the fold
+    and read page by page. Paper level is estimated from the page, so yellowed scans and black-paper books work.
+  - `PanelOrdering` puts boxes in reading order: rows, then columns from the reading side (reversed for
+    right-to-left), then a row-clustering fallback for layouts with no straight cut.
+  - `SmartPlanner` turns an analysis into steps. Below the confidence threshold (0.65) the detected boxes are
+    **not used**; `PanelFallback` walks the page instead (whole page, screen-sized strips, halves or quarters, all
+    overlapping so nothing on a seam is cut). Boxes set by hand win over everything.
+  - `SmartNavigator` owns "which page, which step". It never guesses when a page is not analysed yet (it asks for
+    the plan), ignores a plan for a page that is no longer current, and passes over blank pages.
+  - `SmartPosition` / `PanelOverride` are what gets saved. The app keeps them per chapter in `SmartPanelStore`.
+- Known limits: panels separated only by a diagonal gutter are not split (the page is shown whole or in strips);
+  pages that bleed off all four edges are read only by their straight gutters; hand-drawn "panels" with no gap
+  at all between them look like one panel.

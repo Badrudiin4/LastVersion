@@ -5,10 +5,10 @@ import ReaderCore
 actor PanelAnalyzer {
     static let shared = PanelAnalyzer()
 
-    private var cache: [String: [PanelRect]] = [:]
+    private var cache: [String: PanelAnalysis] = [:]
 
     /// - Parameter key: anything that identifies the page (its URL), so a page is only analysed once.
-    func panels(for image: UIImage, key: String, rightToLeft: Bool) -> [PanelRect] {
+    func analysis(for image: UIImage, key: String, rightToLeft: Bool) -> PanelAnalysis {
         let cacheKey = key + (rightToLeft ? "#rtl" : "#ltr")
         if let hit = cache[cacheKey] { return hit }
         let found = Self.analyse(image, rightToLeft: rightToLeft)
@@ -17,12 +17,12 @@ actor PanelAnalyzer {
         return found
     }
 
-    /// Shrinks the page to a small greyscale picture (the detector only needs the outlines) and looks for panels.
-    private static func analyse(_ image: UIImage, rightToLeft: Bool) -> [PanelRect] {
-        guard let source = image.cgImage, source.width > 0, source.height > 0 else { return [] }
-        let scale = min(1, 720 / Double(max(source.width, source.height)))
-        let width = max(1, Int((Double(source.width) * scale).rounded()))
-        let height = max(1, Int((Double(source.height) * scale).rounded()))
+    /// Shrinks the page to a small greyscale picture (the detector only needs the outlines) and analyses it.
+    private static func analyse(_ image: UIImage, rightToLeft: Bool) -> PanelAnalysis {
+        guard let small = thumbnail(of: image, longestSide: 720), let source = small.cgImage else {
+            return PanelAnalysis(panels: [], confidence: 0.4, mode: .wholePage)
+        }
+        let width = source.width, height = source.height
         var pixels = [UInt8](repeating: 255, count: width * height)
         let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
             guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -35,7 +35,23 @@ actor PanelAnalyzer {
             context.draw(source, in: frame)
             return true
         }
-        guard drawn else { return [] }
-        return PanelDetector.detect(luma: pixels, width: width, height: height, rightToLeft: rightToLeft)
+        guard drawn else { return PanelAnalysis(panels: [], confidence: 0.4, mode: .wholePage) }
+        return PanelDetector.analyse(luma: pixels, width: width, height: height, rightToLeft: rightToLeft)
+    }
+
+    /// A small, upright copy: photos carry a rotation flag that a plain CGImage ignores.
+    private static func thumbnail(of image: UIImage, longestSide: CGFloat) -> UIImage? {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        let scale = min(1, longestSide / max(size.width, size.height))
+        let target = CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: target, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: target))
+            image.draw(in: CGRect(origin: .zero, size: target))
+        }
     }
 }

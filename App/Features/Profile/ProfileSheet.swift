@@ -93,6 +93,8 @@ struct SettingsView: View {
     @AppStorage("reader.smart.enabled") private var smartEnabled = false
     @AppStorage("reader.smart.fullFirst") private var smartFullFirst = true
     @AppStorage("reader.smart.fullLast") private var smartFullLast = true
+    @AppStorage("reader.smart.fallback") private var smartFallback = "strips"
+    @AppStorage("reader.smart.skipBlank") private var smartSkipBlank = true
 
     var body: some View {
         ScrollView {
@@ -117,10 +119,18 @@ struct SettingsView: View {
                     }
                 }
 
-                SettingsCard("Smart Panel", footer: "Zooms into one panel at a time. Tap the right side for the next panel and the left side for the previous one (the other way round when reading right to left); tap the middle for the controls. It needs the single-page layout, and you can also switch it on from the viewfinder button while reading.") {
+                SettingsCard("Smart Panel", footer: "Zooms into one panel at a time. Tap the right side for the next panel and the left side for the previous one (the other way round when reading right to left); tap the middle for the controls. It needs the single-page layout, and you can also switch it on from the viewfinder button while reading. When the app is not sure where the panels are, it never guesses: it shows the page whole, or walks through it in strips, halves or quarters, as chosen here.") {
                     ToggleRow(title: "Smart Panel", isOn: $smartEnabled)
                     ToggleRow(title: "Show full page first", isOn: $smartFullFirst)
                     ToggleRow(title: "Show full page last", isOn: $smartFullLast)
+                    ToggleRow(title: "Skip blank pages", isOn: $smartSkipBlank)
+                    Picker("When a page is unclear", selection: $smartFallback) {
+                        Text("Strips (follow the screen)").tag("strips")
+                        Text("Whole page").tag("wholePage")
+                        Text("Halves").tag("halves")
+                        Text("Quarters").tag("grid")
+                    }
+                    .pickerStyle(.menu).font(.app(17))
                 }
 
                 SettingsCard("Loading", footer: "Higher values use more data and memory.") {

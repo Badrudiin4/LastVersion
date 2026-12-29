@@ -34,27 +34,34 @@ final class ReaderModel {
 }
 
 struct ReaderView: View {
-    @Environment(AppState.self) private var app
+    @Environment(AppState.self) var app
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("reader.prefetch") private var prefetch = 3
     @AppStorage("reader.zoom.enabled") private var zoomEnabled = true
     @AppStorage("reader.zoom.doubleTap") private var doubleTapZoom = true
     @AppStorage("reader.zoom.max") private var maxZoom = 4.0
-    @State private var zoom: CGFloat = 1
-    @State private var zoomReset = 0
-    @State private var zoomFocus: ZoomFocus?
-    @AppStorage("reader.smart.enabled") private var smartEnabled = false
-    @AppStorage("reader.smart.fullFirst") private var smartFullFirst = true
-    @AppStorage("reader.smart.fullLast") private var smartFullLast = true
-    @State private var viewSize: CGSize = .zero
-    @State private var smartPages: [String: SmartPage] = [:]
-    @State private var smartStep = 0
-    @State private var smartEdge = SmartEdge.first
-    @State private var smartBusy = false
-    @State private var toast: String?
-    @State private var toastTask: Task<Void, Never>?
-    @State private var model: ReaderModel
+    @State var zoom: CGFloat = 1
+    @State var zoomReset = 0
+    @State var zoomFocus: ZoomFocus?
+    @AppStorage("reader.smart.enabled") var smartEnabled = false
+    @AppStorage("reader.smart.fullFirst") var smartFullFirst = true
+    @AppStorage("reader.smart.fullLast") var smartFullLast = true
+    @AppStorage("reader.smart.fallback") var smartFallbackRaw = PanelFallbackMode.strips.rawValue
+    @AppStorage("reader.smart.skipBlank") var smartSkipBlank = true
+    @State var viewSize: CGSize = .zero
+    @State var smartNav = SmartNavigator(pageCount: 0)
+    @State var smartInfo: [String: SmartPageInfo] = [:]
+    @State var smartFailed: Set<String> = []
+    @State var smartResume: SmartPosition?
+    @State var smartEntry = SmartNavigator.Entry.first
+    @State var smartEnterAtEnd = false
+    @State var smartPanelIndex: Int?
+    @State var smartTurning = false
+    @State var smartQueued: [Int] = []
+    @State var toast: String?
+    @State var toastTask: Task<Void, Never>?
+    @State var model: ReaderModel
     @State private var showSettings = false
     @State private var hideTask: Task<Void, Never>?
     @State private var verifying: VerifyRequest?
@@ -108,9 +115,8 @@ struct ReaderView: View {
         }
         .statusBarHidden(!model.panelsVisible)
         .task(id: model.chapterIndex) { await loadChapter() }
-        .task(id: SmartKey(page: model.currentPage, chapter: model.chapterIndex, active: smartActive,
-                           first: smartFullFirst, last: smartFullLast, count: model.pages.count,
-                           sized: viewSize.width > 0)) { await smartArrive() }
+        .task(id: smartTrigger) { await smartStart() }
+        .onChange(of: viewSize) { _, _ in smartReframe() }
         .verificationSheet($verifying)
         .onChange(of: app.verifyEpoch) { _, _ in
             if model.error != nil { Task { await loadChapter() } }     // a browser check was just passed
@@ -121,6 +127,8 @@ struct ReaderView: View {
             kickAutoHide()
         }
         .onDisappear {
+            smartSave()
+            SmartPanelStore.shared.flush()
             flushReadingTime()
             UIApplication.shared.isIdleTimerDisabled = false
             let key = model.chapter.key
@@ -136,12 +144,13 @@ struct ReaderView: View {
             model.lastPage = model.currentPage
             persistProgress()
             prefetchAhead()
+            smartPageChanged()
         }
         .onChange(of: model.settings.layout) { _, _ in realignAfterLayoutChange() }
         .onChange(of: model.settings.doubleFirstPageAlone) { _, _ in realignAfterLayoutChange() }
         .onChange(of: model.settings.keepScreenOn) { _, on in UIApplication.shared.isIdleTimerDisabled = on }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { model.sessionStart = Date() } else { flushReadingTime() }
+            if phase == .active { model.sessionStart = Date() } else { flushReadingTime(); smartSave(); SmartPanelStore.shared.flush() }
         }
         .sheet(isPresented: $showSettings) {
             ReaderSeriesSettingsSheet(settings: $model.settings, seriesKey: model.manga.key, kind: kind)
@@ -222,6 +231,14 @@ struct ReaderView: View {
                 Divider()
                 Toggle("Show full page first", isOn: $smartFullFirst)
                 Toggle("Show full page last", isOn: $smartFullLast)
+                Divider()
+                Picker("When unsure", selection: $smartFallbackRaw) {
+                    Text("Whole page").tag(PanelFallbackMode.wholePage.rawValue)
+                    Text("Strips").tag(PanelFallbackMode.strips.rawValue)
+                    Text("Halves").tag(PanelFallbackMode.halves.rawValue)
+                    Text("Quarters").tag(PanelFallbackMode.grid.rawValue)
+                }
+                Toggle("Skip blank pages", isOn: $smartSkipBlank)
             } label: {
                 Image(systemName: smartEnabled ? "viewfinder.circle.fill" : "viewfinder")
                     .font(.system(size: 22)).foregroundStyle(smartEnabled ? Theme.accent : .white)
@@ -275,7 +292,7 @@ struct ReaderView: View {
 
     // MARK: Behaviour
 
-    private func togglePanels() {
+    func togglePanels() {
         withAnimation { model.panelsVisible.toggle() }
         if model.panelsVisible { kickAutoHide() }
     }
@@ -290,7 +307,7 @@ struct ReaderView: View {
         }
     }
 
-    private func jump(toChapter index: Int) {
+    func jump(toChapter index: Int) {
         guard model.chapters.indices.contains(index), index != model.chapterIndex else { return }
         flushReadingTime()
         model.chapterIndex = index           // .task(id:) loads the new chapter
@@ -313,7 +330,13 @@ struct ReaderView: View {
         }
         model.loading = false
         model.lastPage = 0
-        if let saved = try? await app.db.readingProgress(chapter: model.chapter.key),
+        if smartEnterAtEnd, !model.pages.isEmpty {
+            await Task.yield()
+            model.lastPage = model.pages.count - 1
+            model.spreadID = SpreadBuilder.spreadIndex(containing: model.lastPage, in: model.spreads)
+            smartPageChanged()
+            smartEnterAtEnd = false
+        } else if let saved = try? await app.db.readingProgress(chapter: model.chapter.key),
            !saved.completed, saved.pageIndex > 0, saved.pageIndex < model.pages.count {
             await Task.yield()
             model.lastPage = saved.pageIndex
@@ -321,6 +344,7 @@ struct ReaderView: View {
         } else {
             model.spreadID = 0
         }
+        smartEnterAtEnd = false
         model.sessionStart = Date()
     }
 
@@ -481,159 +505,5 @@ struct Scrubber: View {
             })
         }
         .frame(height: 54)
-    }
-}
-
-// MARK: - Smart Panel
-
-/// What the page looks like to Smart Panel: where its panels are and how wide the picture is.
-struct SmartPage {
-    var panels: [PanelRect]
-    var aspect: Double
-}
-
-enum SmartStep: Equatable {
-    case page
-    case panel(Int)
-}
-
-enum SmartEdge { case first, last }
-
-struct SmartKey: Hashable {
-    var page: Int
-    var chapter: Int
-    var active: Bool
-    var first: Bool
-    var last: Bool
-    var count: Int
-    var sized: Bool
-}
-
-extension ReaderView {
-    /// Smart Panel steps through one page at a time, so it needs the single-page layout.
-    var smartActive: Bool {
-        smartEnabled && model.settings.layout == .single && !model.loading && model.error == nil
-    }
-
-    private var readsRightToLeft: Bool {
-        model.settings.axis == .horizontal && model.settings.flow == .rightToLeft
-    }
-
-    func setSmart(_ on: Bool) {
-        smartEnabled = on
-        if on, model.settings.layout != .single {
-            showToast("Smart panel needs single-page layout")
-        } else {
-            showToast(on ? "Smart panel on" : "Smart panel off")
-        }
-    }
-
-    func showToast(_ text: String) {
-        toastTask?.cancel()
-        withAnimation(.easeOut(duration: 0.2)) { toast = text }
-        toastTask = Task {
-            try? await Task.sleep(for: .seconds(1.8))
-            if !Task.isCancelled { withAnimation(.easeIn(duration: 0.25)) { toast = nil } }
-        }
-    }
-
-    /// Taps: with Smart Panel the outer thirds go to the next and previous panel, the middle shows the
-    /// controls. Without it, any tap shows or hides the controls.
-    func handleTap(at point: CGPoint, in size: CGSize) {
-        guard smartActive, size.width > 0 else { togglePanels(); return }
-        let share = point.x / size.width
-        let rtl = readsRightToLeft
-        if share > 0.7 { Task { await smartMove(rtl ? -1 : 1) } }
-        else if share < 0.3 { Task { await smartMove(rtl ? 1 : -1) } }
-        else { togglePanels() }
-    }
-
-    func smartSteps(for page: SmartPage) -> [SmartStep] {
-        guard !page.panels.isEmpty else { return [.page] }
-        var steps: [SmartStep] = []
-        if smartFullFirst { steps.append(.page) }
-        steps += page.panels.indices.map { SmartStep.panel($0) }
-        if smartFullLast { steps.append(.page) }
-        return steps
-    }
-
-    /// Finds the panels of a page (once) from the image the reader already loaded.
-    func smartPage(at index: Int) async -> SmartPage? {
-        let key = "\(model.chapterIndex)#\(index)"
-        if let known = smartPages[key] { return known }
-        guard model.pages.indices.contains(index) else { return nil }
-        let page = model.pages[index]
-        guard let request = app.gateway.imageRequest(url: page.imageURL, sourceId: model.manga.key.sourceId,
-                                                     headers: page.headers),
-              let image = await ImageLoader.shared.image(for: request) else { return nil }
-        let panels = await PanelAnalyzer.shared.panels(for: image, key: page.imageURL.absoluteString,
-                                                       rightToLeft: readsRightToLeft)
-        let result = SmartPage(panels: panels, aspect: Double(image.size.width / max(image.size.height, 1)))
-        smartPages[key] = result
-        return result
-    }
-
-    /// Moves the camera to a step of the page: the whole page, or one panel.
-    func smartFocus(_ step: SmartStep, on page: SmartPage) {
-        switch step {
-        case .page:
-            zoomFocus = ZoomFocus(zoom: 1, pan: .zero)
-        case .panel(let index):
-            guard page.panels.indices.contains(index), viewSize.width > 0 else { return }
-            let framing = PanelGeometry.framing(for: page.panels[index], aspect: page.aspect,
-                                                viewWidth: Double(viewSize.width), viewHeight: Double(viewSize.height))
-            zoomFocus = ZoomFocus(zoom: CGFloat(framing.zoom), pan: CGSize(width: framing.panX, height: framing.panY))
-        }
-    }
-
-    /// A page came into view (or Smart Panel was switched on or off): start at its first step, or its last
-    /// when the person came back from the next page.
-    @MainActor func smartArrive() async {
-        guard smartActive, viewSize.width > 0, !model.pages.isEmpty else {
-            if !smartActive, zoom > 1.01 { zoomFocus = ZoomFocus(zoom: 1, pan: .zero) }
-            return
-        }
-        let index = model.currentPage
-        guard let page = await smartPage(at: index), !Task.isCancelled else { return }
-        let steps = smartSteps(for: page)
-        smartStep = smartEdge == .last ? steps.count - 1 : 0
-        smartEdge = .first
-        if steps[smartStep] != .page || zoom > 1.01 {
-            try? await Task.sleep(for: .seconds(0.2))                  // let the page settle first
-            guard !Task.isCancelled else { return }
-            smartFocus(steps[smartStep], on: page)
-        }
-        if model.pages.indices.contains(index + 1) { _ = await smartPage(at: index + 1) }   // so the next tap is instant
-    }
-
-    /// Next (+1) or previous (-1) step: the next panel, or the next page when this page's steps run out.
-    @MainActor func smartMove(_ direction: Int) async {
-        guard smartActive, !smartBusy else { return }
-        if model.panelsVisible { withAnimation { model.panelsVisible = false } }
-        let index = model.currentPage
-        let page = await smartPage(at: index) ?? SmartPage(panels: [], aspect: 0)
-        let steps = smartSteps(for: page)
-        let next = smartStep + direction
-        if steps.indices.contains(next) {
-            smartStep = next
-            smartFocus(steps[next], on: page)
-            return
-        }
-
-        let target = index + direction
-        guard model.pages.indices.contains(target) else {
-            let chapter = model.chapterIndex + direction
-            if model.chapters.indices.contains(chapter) { jump(toChapter: chapter) }
-            else { showToast(direction > 0 ? "Last page" : "First page") }
-            return
-        }
-        smartBusy = true
-        defer { Task { try? await Task.sleep(for: .seconds(0.35)); smartBusy = false } }
-        smartEdge = direction > 0 ? .first : .last
-        if zoom > 1.01 {                                               // pull back, then turn the page
-            smartFocus(.page, on: page)
-            try? await Task.sleep(for: .seconds(0.3))
-        }
-        withAnimation(.easeInOut(duration: 0.3)) { model.spreadID = target }
     }
 }
