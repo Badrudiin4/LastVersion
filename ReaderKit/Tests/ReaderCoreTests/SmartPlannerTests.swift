@@ -48,7 +48,7 @@ final class SmartPlannerTests: XCTestCase {
     func testFallbackModeIsHonoured() {
         let halves = plan(nil, options: SmartOptions(fullPageFirst: false, fullPageLast: false, fallback: .halves))
         XCTAssertEqual(halves.panels.count, 2); XCTAssertEqual(halves.steps, [.panel(0), .panel(1)])
-        let whole = plan(nil, options: SmartOptions(fallback: .wholePage), landscape: true)
+        let whole = plan(nil, landscape: true, options: SmartOptions(fallback: .wholePage))
         XCTAssertEqual(whole.steps, [.page])
     }
 
